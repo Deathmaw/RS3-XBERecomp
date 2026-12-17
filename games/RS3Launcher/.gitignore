@@ -1,0 +1,3 @@
+# the release staging folder and zips: built by release.ps1
+/out/
+*.zip

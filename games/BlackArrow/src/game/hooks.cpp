@@ -1,0 +1,212 @@
+// Hooks for default.xbe. A strong definition replaces the recompiled function at that address, for example:
+//
+// #include "xdk/hle.h"
+//
+// X86_EXTERN_FUNC(__imp__sub_00012345);
+// X86_FUNC(sub_00012345) {
+//     __imp__sub_00012345(ctx, base);  // the original
+// }
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+#include "app/app.h"
+#include "core/log.h"
+#include "xdk/hle.h"
+
+// FIX (2026-12-11, first boot): D3DDevice_SetDepthClipPlanes (Near, Far, Flags; stdcall, ret 0xC) at 0x45E020, not
+// named by the symbol scan, so the original ran: it writes NV097_SET_CLIP_MIN / MAX into the push buffer through the
+// device's push state (+0x794), which the runtime's device does not have, and read guest 4 (crash at 5 s, under
+// 0x45D9A0). Its first call (0x3400C9) asks for the default fixed function planes (Flags 4, far 16777215), what the
+// renderer does anyway (d3d12.cpp DrawWRange: the projection's range). Other flags are logged, not applied: a
+// program's clip range (Flags 1) would need the SDK (d3d8.cpp SetSimple kMClipMin / kMClipMax).
+X86_FUNC(sub_0045E020) {
+    uint32_t flags = X86_MEM32(ctx.esp + 12);
+    static std::atomic<int> told{0};
+    if (flags != 4 && told++ < 8)
+        LOGR("rs3ba: SetDepthClipPlanes near %g far %g flags %u (not applied)", X86_MEMF32(ctx.esp + 4),
+             X86_MEMF32(ctx.esp + 8), flags);
+    ctx.eax = 0;
+    ctx.esp += 16;  // ret 0xC
+}
+
+// FIX (2026-12-11, first boot; Rainbow Six 3's, hooks.cpp there): movies at their own rate. Black Arrow has no
+// BinkWait either: the SDK's Bink hook called guest address 0 (crash at 6.7 s from 0x337D24), so BinkDoFrame is 0 in
+// config\game.toml and a host clock paces them here. BinkDoFrame 0x446290 (RS3 0x4098F0, the same 1024+ bytes) and
+// BinkNextFrame 0x4468A0 (RS3 0x409F00), both stdcall with one argument, called in turn (0x337D24, 0x337D56). A frame
+// is decoded and advanced only once the movie's frame time (Bink header +0x14 FrameRate, +0x18 FrameRateDiv) has
+// passed; otherwise both are skipped and the last decoded frame is shown again.
+namespace {
+std::mutex g_bink_lock;
+struct BinkPace {
+    std::chrono::steady_clock::time_point next;
+    bool held = false;
+    uint32_t frame = 0;
+};
+std::unordered_map<uint32_t, BinkPace> g_bink;
+}  // namespace
+
+X86_EXTERN_FUNC(__imp__sub_00446290);
+X86_FUNC(sub_00446290) {
+    uint32_t bink = X86_MEM32(ctx.esp + 4);
+    if (bink) {
+        uint32_t rate = X86_MEM32(bink + 0x14), div = X86_MEM32(bink + 0x18);
+        auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(g_bink_lock);
+        auto [it, added] = g_bink.try_emplace(bink, BinkPace{now, false});
+        uint32_t frame = X86_MEM32(bink + 0xC);
+        bool restarted = frame < it->second.frame;  // a new movie at the same address
+        it->second.frame = frame;
+        if (added)
+            LOGR("rs3ba: movie 0x%08X: %ux%u, %u frames, rate %u / %u, frame %u", bink, X86_MEM32(bink),
+                 X86_MEM32(bink + 4), X86_MEM32(bink + 8), rate, div, frame);
+        if (added || restarted) it->second.next = now;
+        double fps = div ? double(rate) / div : 0;
+        if (fps >= 5 && fps <= 120) {
+            if (now < it->second.next) {
+                it->second.held = true;
+                ctx.eax = 0;
+                ctx.esp += 8;
+                return;
+            }
+            auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / fps));
+            // a long stall (loading) does not make the movie race to catch up
+            it->second.next = std::max(it->second.next + step, now - step);
+        }
+        it->second.held = false;
+    }
+    __imp__sub_00446290(ctx, base);
+}
+
+X86_EXTERN_FUNC(__imp__sub_004468A0);
+X86_FUNC(sub_004468A0) {
+    uint32_t bink = X86_MEM32(ctx.esp + 4);
+    {
+        std::lock_guard<std::mutex> lock(g_bink_lock);
+        auto it = g_bink.find(bink);
+        if (it != g_bink.end() && it->second.held) {
+            it->second.held = false;
+            ctx.esp += 8;
+            return;
+        }
+    }
+    __imp__sub_004468A0(ctx, base);
+}
+
+// FIX (2026-12-11; Rainbow Six 3's, hooks.cpp there): the automatic "Xbox Live sign in" screen (user: as RS3's
+// first boot). The same code as RS3's: after the Live check fails (XONLINE_E_NOT_INITIALIZED) and the cable test,
+// 0x17E215 (RS3 0xD3E15) answers 1 when system setting 0x11 has no 0x04 flag, and the sign-in screen opens. To that
+// one caller (return address 0x3C7C43, RS3 0x352AC7) it answers 2, as with the flag set: straight to the menu, the
+// way a console with no Live goes. Its other caller (0x197C10) gets the real answer.
+X86_EXTERN_FUNC(__imp__sub_0017E215);
+X86_FUNC(sub_0017E215) {
+    if (X86_MEM32(ctx.esp) == 0x3C7C43) {
+        static std::atomic<int> n{0};
+        if (n++ < 3) LOGR("rs3ba: Xbox Live sign-in screen skipped");
+        ctx.eax = 2;
+        ctx.esp += 4;
+        return;
+    }
+    __imp__sub_0017E215(ctx, base);
+}
+
+// Skip Intros (2026-12-12; Rainbow Six 3's, hooks.cpp there). Measured (a log of the player's calls): the boot plays
+// cases 0 (Ubisoft logo) and 1 (Red Storm logo) from 0x21F162 and 0x21F178 (returns 0x21F168, 0x21F17E) and case 2
+// (the intro, return 0x21F4BC), all through the movie player 0x2AB470 (RS3 0x231640; thiscall (case, 0, 0),
+// ret 0xC, slot 0xFC of [0x5A7D4C]). The hook does not call the player for them. RS3's flags, the same here (the
+// skip check 0x2ABF0F, RS3 0x2320DD): case 0 sets [0x5D442C] (RS3 0x50B194) = 1; [0x5A6E40] (RS3 0x4DECA0) starts 1,
+// cleared by the boot's prefetch, so cleared here for case 2 or later movies refuse skips. Unlike RS3, the boot sets
+// [0x5A6E4C] (RS3 0x4DECAC, it pauses the prefetch's file copy) = 1 itself after case 1 (0x21F18C), and the intro's
+// end clears it (0x2AC16B): skipping the intro clears it here (left set, RS3's training froze).
+X86_EXTERN_FUNC(__imp__sub_002AB470);
+X86_FUNC(sub_002AB470) {
+    uint32_t from = X86_MEM32(ctx.esp), which = X86_MEM32(ctx.esp + 4);
+    bool boot = (from == 0x21F168 && which == 0) || (from == 0x21F17E && which == 1) || (from == 0x21F4BC && which == 2);
+    if (!boot || !app::Get().skip_intros) return __imp__sub_002AB470(ctx, base);
+    if (which == 0) X86_MEM32(0x5D442C) = 1;
+    if (which == 2) {
+        X86_MEM32(0x5A6E40) = 0;
+        X86_MEM32(0x5A6E4C) = 0;
+    }
+    LOGR("rs3ba: intro movie %u skipped", which);
+    ctx.esp += 16;  // return address and three arguments
+}
+
+// a guest string at p as text: UTF-16 (Unreal's TCHAR on the Xbox) when its second byte is 0, else 8 bit
+namespace {
+std::string GuestText(uint8_t* base, uint32_t p) {
+    if (p < 0x10000 || (p >= 0x8000000 && p < 0x80000000) || p >= 0x84000000) return "(not a pointer)";
+    std::string s;
+    bool wide = X86_MEM8(p + 1) == 0;
+    for (uint32_t i = 0; i < 400; i++) {
+        uint32_t c = wide ? X86_MEM16(p + i * 2) : X86_MEM8(p + i);
+        if (!c) break;
+        s += c < 0x80 ? char(c) : '?';
+    }
+    return s;
+}
+}  // namespace
+
+// Kept from Rainbow Six 3 (cheap, names every fatal error): 0x16680 (RS3 0x16CB0) is Unreal's critical error handler
+// (FOutputDeviceError::Serialize: sets GIsCriticalError, then loops forever). Logs the message and who raised it.
+X86_EXTERN_FUNC(__imp__sub_00016680);
+X86_FUNC(sub_00016680) {
+    uint32_t sp = ctx.esp;
+    LOGR("rs3ba: critical error: \"%s\"", GuestText(base, X86_MEM32(sp + 4)).c_str());
+    LOGR("rs3ba: critical error arg 2: 0x%08X \"%s\"", X86_MEM32(sp + 8), GuestText(base, X86_MEM32(sp + 8)).c_str());
+    std::string who;
+    for (int i = 0, n = 0; i < 96 && n < 10; i++) {
+        uint32_t v = X86_MEM32(sp + i * 4);
+        if (v < 0x11000 || v >= 0x3FCD24) continue;  // the .text section
+        char b[12];
+        std::snprintf(b, sizeof b, " %06X", v);
+        who += b;
+        n++;
+    }
+    LOGR("rs3ba: critical error, code addresses on the stack:%s", who.c_str());
+    __imp__sub_00016680(ctx, base);
+}
+
+// The allocator's Realloc (GMalloc [0x585CEC] = 0x58A288, vtable 0x509F0C +4: 0x161D0, thiscall (ptr, size, tag), ret
+// 0xC) finds a block's pool by [this + (ptr >> 24) * 4 + 0x278], a table it fills for the memory it gets itself
+// (NtAllocateVirtualMemory). Saving in a mission (2026-12-13) crashed there: the array grown by 0x26590 from 0x367496
+// (the save's object walk) held 0x839BD000, contiguous memory the allocator never gave, its table entry empty (read at
+// 0x1370). DIAGNOSTIC and a way through: such a block is logged (caller, size, stack) and moved into a new block from
+// the allocator's Malloc (0x15E90, (size, tag), ret 8), its first size bytes copied; the old block is left alone
+X86_EXTERN_FUNC(__imp__sub_000161D0);
+X86_EXTERN_FUNC(sub_00015E90);
+X86_FUNC(sub_000161D0) {
+    uint32_t self = ctx.ecx, from = X86_MEM32(ctx.esp), ptr = X86_MEM32(ctx.esp + 4), size = X86_MEM32(ctx.esp + 8),
+             tag = X86_MEM32(ctx.esp + 12);
+    if (!ptr || X86_MEM32(self + (ptr >> 24) * 4 + 0x278)) return __imp__sub_000161D0(ctx, base);
+    static int lines = 0;
+    if (lines++ < 40) {
+        char stack[160];
+        int n = 0;
+        for (uint32_t at = 16; at < 16 + 4 * 12; at += 4) n += snprintf(stack + n, sizeof stack - n, " %08X", X86_MEM32(ctx.esp + at));
+        LOGR("rs3ba: realloc of %08X (not the allocator's) to %u bytes from %08X, esi %08X ebx %08X edi %08X; stack:%s", ptr,
+             size, from, ctx.esi, ctx.ebx, ctx.edi, stack);
+    }
+    uint32_t moved = 0;
+    if (size) {
+        ctx.esp += 16;  // this call's return address and arguments
+        X86_PUSH32(tag);
+        X86_PUSH32(size);
+        X86_PUSH32(0);  // its return address, popped by its ret 8
+        ctx.ecx = self;
+        sub_00015E90(ctx, base);
+        moved = ctx.eax;
+        uint32_t end = (ptr & 0xFC000000u) + 0x04000000u;  // the copy stays in the block's 64 MB view
+        if (moved) std::memcpy(base + moved, base + ptr, std::min<uint64_t>(size, end - ptr));
+        ctx.eax = moved;
+        return;
+    }
+    ctx.eax = 0;
+    ctx.esp += 16;
+}

@@ -1,0 +1,9 @@
+/out/
+/build/
+
+# the player's own copies of the games (disc images and extracted files): never versioned
+/Game/
+
+.vs/
+.vscode/
+.idea/
