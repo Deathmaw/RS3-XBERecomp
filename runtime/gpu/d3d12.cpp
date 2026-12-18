@@ -18,6 +18,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -4218,6 +4219,80 @@ bool UnitTexcoords(const Assembled& a) {
     return any;
 }
 
+// A small draw whose every float2 input lies within one repeat of the texture, [n, n+1] for a whole n on each axis:
+// UnitTexcoords' pictures and their mirror images (Rainbow Six 3's menu panels: each a texture's left half at 0..1 and
+// its right half mirrored at 0..-1, 2026-12-17)
+bool OnePeriodTexcoords(const Assembled& a) {
+    constexpr float kEps = 1e-4f;
+    constexpr uint32_t kSmallDrawVertices = 4096;
+    constexpr int kTexcoord0 = 9, kTexcoord3 = 12;  // D3DVSDE_TEXCOORD0..3
+    if (!a.vertex_count || a.vertex_count > kSmallDrawVertices) return false;
+    // the converted path (screen2d's pieces placed on the CPU among them): float4 per register present, in order
+    bool converted = !a.vertices.empty();
+    uint32_t per = uint32_t(std::popcount(uint32_t(a.regs))) * 4;
+    if (converted && a.vertices.size() < size_t(a.vertex_count) * per) return false;
+    bool any = false;
+    for (int r = 1; r < 16; r++) {
+        if (!(a.regs >> r & 1)) continue;
+        const VertexElement& e = a.elements[size_t(r)];
+        if (converted ? (r < kTexcoord0 || r > kTexcoord3) : e.format != DXGI_FORMAT_R32G32_FLOAT) continue;
+        const VertexBuffer& vb = a.buffers[e.buffer];
+        uint32_t at = uint32_t(std::popcount(uint32_t(a.regs) & ((1u << r) - 1))) * 4;
+        if (!converted && (!vb.src || !vb.stride || uint64_t(a.vertex_count) * vb.stride > vb.bytes)) return false;
+        float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+        for (uint32_t v = 0; v < a.vertex_count; v++) {
+            float uv[2];
+            if (converted) std::memcpy(uv, &a.vertices[size_t(v) * per + at], sizeof(uv));
+            else std::memcpy(uv, vb.src + size_t(v) * vb.stride + e.offset, sizeof(uv));
+            for (int k = 0; k < 2; k++) {
+                if (!std::isfinite(uv[k])) return false;
+                lo[k] = std::min(lo[k], uv[k]);
+                hi[k] = std::max(hi[k], uv[k]);
+            }
+        }
+        for (int k = 0; k < 2; k++) {
+            float n = std::floor(lo[k] + kEps);
+            if (hi[k] > n + 1 + kEps || std::fabs(n) > 64) return false;
+        }
+        any = true;
+    }
+    return any;
+}
+
+// kTexPicture on the stage of a 2D picture blended by its alpha: a pretransformed draw, a fixed function one with an
+// orthographic projection (Rainbow Six 3's menus) or a screen space vertex program's, with source alpha blending and
+// the fixed function pixel stages, one stage whose alpha comes from the texture, linear filtered, no mip levels,
+// drawn within one repeat of the texture
+void MarkPictureStages(const State& s, const Assembled& a, DrawTextures& stages) {
+    constexpr uint32_t kBlendSrcAlpha = 0x302, kTaTexture = 2, kTopDisable = 1, kTopSelectArg1 = 2,
+                       kTopSelectArg2 = 3;
+    if (s.ps || !stages.res[0] || !SimpleState(s, kMBlendEnable) || SimpleState(s, kMSrcBlend) != kBlendSrcAlpha) return;
+    const auto& t = s.tss[0];
+    if (s.tss[1][kTssColorOp] > kTopDisable || t[kTssMinFilter] != kTexfLinear || t[kTssMagFilter] != kTexfLinear) return;
+    uint32_t op = t[kTssAlphaOp], a1 = t[kTssAlphaArg1], a2 = t[kTssAlphaArg2];
+    bool reads = op == kTopSelectArg1   ? a1 == kTaTexture
+                 : op == kTopSelectArg2 ? a2 == kTaTexture
+                                        : op > kTopDisable && (a1 == kTaTexture || a2 == kTaTexture);
+    if (!reads) return;
+    TexInfo& info = stages.info[0];
+    if (info.kind != kTex2D || info.rect || info.shadow || (info.flags & (kTexWide | kTexTarget | kTexFirstSample)) ||
+        stages.rt[0] || stages.sv[0].Texture2D.MipLevels != 1)
+        return;
+    bool program = IsShaderHandle(s.vs_handle) && s.vs && !s.vs->program.empty();
+    const auto& proj = s.transforms[kTsProjection];
+    bool screen = a.pretransformed || (!program && proj[3] == 0 && proj[7] == 0 && proj[11] == 0 && proj[15] == 1);
+    if (!screen && program) {
+        static std::unordered_map<uint64_t, bool> known;  // the render thread alone
+        auto it = known.find(s.vs->hash);
+        screen = it != known.end() ? it->second : (known[s.vs->hash] = ScreenSpaceProgram(s.vs->program));
+    }
+    if (!screen || !OnePeriodTexcoords(a)) return;
+    info.flags |= kTexPicture;
+    static bool told = false;
+    if (!told) LOGR("d3d12: 2D pictures drawn with picturetap (alpha weighted, within one repeat)");
+    told = true;
+}
+
 // UnitTexcoords only changes stages that wrap
 bool AnyStageWraps(const State& s) {
     for (const auto& t : s.tss) {
@@ -4580,6 +4655,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         if (!box_tried) draw_boxed_ = screen2d::CanvasBox(s, a, draw_box_);
         if (draw_boxed_) texturedumper::AddDrawBox(stage0_key_, {draw_box_[0], draw_box_[1], draw_box_[2], draw_box_[3]});
     }
+    MarkPictureStages(s, a, stages);
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));

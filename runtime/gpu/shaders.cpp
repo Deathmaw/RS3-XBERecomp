@@ -530,6 +530,25 @@ const char* kPsTail = R"(float4 spreadtap(Texture2D t, SamplerState s, float2 uv
         }
     return c / (n * n);
 }
+// kTexPicture: a 2D picture's bilinear tap, its four texels weighed by their alpha, and kept within the repeat of the
+// texture the pixel is in. Upscaled from the console's 640x480, a plain tap between texels blends in the colour stored
+// under clear texels and, at the edge of a repeat, the far edge's texels: thin bright lines where a menu panel's two
+// mirrored halves meet (Rainbow Six 3, 2026-12-17)
+float4 picturetap(Texture2D t, float2 uv) {
+    float w, h;
+    t.GetDimensions(w, h);
+    float2 size = float2(w, h);
+    float2 p = clamp((uv - floor(uv)) * size - 0.5, 0, size - 1);
+    int2 a = (int2)floor(p), b = min(a + 1, (int2)size - 1);
+    float2 f = p - a;
+    float4 t00 = t.Load(int3(a.x, a.y, 0)), t10 = t.Load(int3(b.x, a.y, 0));
+    float4 t01 = t.Load(int3(a.x, b.y, 0)), t11 = t.Load(int3(b.x, b.y, 0));
+    float4 wt = float4((1 - f.x) * (1 - f.y), f.x * (1 - f.y), (1 - f.x) * f.y, f.x * f.y);
+    float4 al = float4(t00.a, t10.a, t01.a, t11.a) * wt;
+    float alpha = al.x + al.y + al.z + al.w;
+    float3 rgb = t00.rgb * al.x + t10.rgb * al.y + t01.rgb * al.z + t11.rgb * al.w;
+    return float4(alpha > 0 ? rgb / alpha : 0, alpha);
+}
 void alphatest(float a) {
     int f = (int)misc.y;
     int v = (int)round(a * 255), r = (int)misc.x;
@@ -1115,6 +1134,7 @@ std::string PixelHlsl(const PixelKey& k) {
                         F(", tc%d.z / tc%d.w, %d, i.pos.xy, texsize[%d].xy);\n", i, i, t.shadow, i);
             else if (t.kind == kTex2D && (t.flags & kTexWide))
                 body += F("float4 t%d = spreadtap(tex%d, smp%d, %s, spread[%d], %s);\n", i, i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str());
+            else if (t.kind == kTex2D && (t.flags & kTexPicture)) body += F("float4 t%d = picturetap(tex%d, %s);\n", i, i, uv.c_str());
             else if (t.kind == kTex2D) body += F("float4 t%d = tex%d.Sample(smp%d, %s);\n", i, i, i, uv.c_str());
             else if (t.kind == kTexCube && !(cube = Hooks().Cube(t, i, F("tc%d.xyz", i))).empty()) body += F("float4 t%d = %s;\n", i, cube.c_str());
             else if (t.kind) body += F("float4 t%d = tex%d.Sample(smp%d, tc%d.xyz);\n", i, i, i, i);
@@ -1223,6 +1243,7 @@ std::string GeneralStage(const PixelKey& k, int i) {
              F(", tc%d.z / tc%d.w, %d, i.pos.xy, texsize[%d].xy);\n", i, i, t.shadow, i);
     else if (t.kind == kTex2D && (t.flags & kTexWide))
         b += F("float4 t%d = spreadtap(tex%d, smp%d, %s, spread[%d], %s);\n", i, i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str());
+    else if (t.kind == kTex2D && (t.flags & kTexPicture)) b += F("float4 t%d = picturetap(tex%d, %s);\n", i, i, uv.c_str());
     else if (t.kind == kTex2D) b += F("float4 t%d = tex%d.Sample(smp%d, %s);\n", i, i, i, uv.c_str());
     else if (t.kind == kTexCube && !(cube = Hooks().Cube(t, i, F("tc%d.xyz", i))).empty()) b += F("float4 t%d = %s;\n", i, cube.c_str());
     else if (t.kind) b += F("float4 t%d = tex%d.Sample(smp%d, tc%d.xyz);\n", i, i, i, i);
