@@ -80,10 +80,6 @@ uint32_t Language() {
     }
     return 1;
 }
-bool DirectoryRequested() {
-    const char* address = std::getenv("RS3_LIVE_SERVER");
-    return address && *address;
-}
 }  // namespace
 
 // what the runtime asks of the game; strings must be set, hooks may stay null
@@ -230,5 +226,5 @@ const app::GameInfo app::kGame = {
     .rumble = nullptr,                    // changes a rumble before it is set
     .texture_swap = KeyIconSwap,          // key_icons.cpp: split screen, the keyboard icons on its player's view only
     .issues = L"https://github.com/PepperBelly01/RS3-XBERecomp/issues/new",  // opened after a bug report (F10, a crash)
-    .network_link = app::SystemLinkRequested() || DirectoryRequested(),
+    .network_link = app::SystemLinkRequested(),
 };

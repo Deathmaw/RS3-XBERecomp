@@ -211,10 +211,6 @@ X86_FUNC(sub_000161D0) {
     ctx.esp += 16;
 }
 
-namespace xnet {
-void SetHosting(bool hosting);
-}
-
 // Winsock has no Xbox QoS service. Acknowledge both ends of the listener's
 // lifetime. Failure at startup aborts hosting. Failure at shutdown branches
 // past closesocket at 0x24B4B9, leaving the previous match bound to UDP 1000.
@@ -222,7 +218,6 @@ X86_EXTERN_FUNC(__imp__sub_0043105E);
 X86_FUNC(sub_0043105E) {
     const uint32_t caller = X86_MEM32(ctx.esp);
     if (app::kGame.network_link && (caller == 0x24BD32 || caller == 0x24B4AA)) {
-        xnet::SetHosting(caller == 0x24BD32);
         LOGR("System Link: %s", caller == 0x24BD32 ? "hosting without Xbox QoS probes" : "releasing listener");
         ctx.eax = 0;
         ctx.esp += 24;  // return address and five arguments

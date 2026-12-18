@@ -100,10 +100,6 @@ std::once_flag g_init;
 int g_instance = 0;
 uint32_t g_local = 0;  // network order
 uint32_t g_broadcast = INADDR_BROADCAST;
-bool g_directory = false;
-std::atomic<bool> g_hosting{false};
-std::mutex g_directory_lock;
-std::vector<uint32_t> g_targets;
 std::array<uint8_t, 8> g_kid{};
 std::unordered_map<uint32_t, std::array<uint8_t, kXnAddrSize>> g_peers;
 
@@ -157,13 +153,13 @@ uint32_t JoinAddress() {
     return address;
 }
 
-uint32_t PrimaryAddress(uint32_t route = htonl(0x08080808)) {
+uint32_t PrimaryAddress() {
     uint32_t addr = htonl(INADDR_LOOPBACK);
     SOCKET s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     sockaddr_in to{};
     to.sin_family = AF_INET;
     to.sin_port = htons(53);
-    to.sin_addr.s_addr = route;  // no packet is sent: connect only picks the route
+    to.sin_addr.s_addr = htonl(0x08080808);  // no packet is sent: connect only picks the route
     sockaddr_in me{};
     int len = sizeof(me);
     if (s != INVALID_SOCKET && ::connect(s, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0 &&
@@ -197,85 +193,12 @@ uint32_t LanBroadcast(uint32_t local) {
 
 void Pump();
 
-// Private BA01 directory. Only discovery targets cross this connection.
-// Keep all blocking calls off the guest thread and the Winsock receive pump.
-bool Exchange(SOCKET s, bool hosting, uint32_t& guest, std::vector<uint32_t>& peers) {
-    char request[] = {'B', 'A', '0', '1', char(hosting)};
-    if (::send(s, request, sizeof request, 0) != sizeof request) return false;
-    char header[9];
-    if (::recv(s, header, sizeof header, MSG_WAITALL) != sizeof header ||
-        std::memcmp(header, "BA01", 4) != 0 || uint8_t(header[8]) > 31) return false;
-    std::memcpy(&guest, header + 4, 4);
-    guest = ntohl(guest);
-    peers.resize(uint8_t(header[8]));
-    int bytes = int(peers.size() * 4);
-    if (bytes && ::recv(s, reinterpret_cast<char*>(peers.data()), bytes, MSG_WAITALL) != bytes) return false;
-    for (uint32_t ip : peers)
-        if (!Private(ip) || ip == g_local || (ip & 255) == 169 ||
-            ((ip & 255) == 127) != ((g_local & 255) == 127)) return false;
-    return guest != 0;
-}
-
-void DirectoryWorker(sockaddr_in server) {
-    sockaddr_in local{};
-    local.sin_family = AF_INET;
-    local.sin_addr.s_addr = g_local;
-    bool warned = false;
-    for (;;) {
-        SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        DWORD timeout = 2500;
-        if (s != INVALID_SOCKET &&
-            !::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&timeout), sizeof timeout) &&
-            !::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&timeout), sizeof timeout) &&
-            !::bind(s, reinterpret_cast<sockaddr*>(&local), sizeof local) &&
-            !::connect(s, reinterpret_cast<sockaddr*>(&server), sizeof server)) {
-            uint32_t guest = 0;
-            bool previous = false;
-            for (;;) {
-                bool hosting = g_hosting.load();
-                bool first = !guest;
-                std::vector<uint32_t> peers;
-                if (!Exchange(s, hosting, guest, peers)) break;
-                warned = false;
-                {
-                    std::lock_guard lock(g_directory_lock);
-                    if (first || previous != hosting || peers != g_targets)
-                        LOGR("BA01: guest %u %s, %zu discovery targets", guest, hosting ? "hosting" : "browsing", peers.size());
-                    g_targets = std::move(peers);
-                }
-                previous = hosting;
-                Sleep(1000);
-            }
-        }
-        if (s != INVALID_SOCKET) ::closesocket(s);
-        {
-            std::lock_guard lock(g_directory_lock);
-            g_targets.clear();
-        }
-        if (!warned) LOGR("BA01: directory unavailable, retrying");
-        warned = true;
-        Sleep(2000);
-    }
-}
-
 void Init() {
     std::call_once(g_init, [] {
         WSADATA wsa;
         WSAStartup(MAKEWORD(2, 2), &wsa);
         g_instance = app::Instance();
         g_local = g_instance ? htonl(0x7F000000u | uint32_t(g_instance)) : PrimaryAddress();
-        const char* directory = std::getenv("RS3_LIVE_SERVER");
-        if (app::kGame.title_id == 0x55530037 && directory && *directory) {
-            g_directory = true;
-            sockaddr_in server{};
-            server.sin_family = AF_INET;
-            server.sin_port = htons(30740);
-            if (::inet_pton(AF_INET, directory, &server.sin_addr) == 1 &&
-                Private(server.sin_addr.s_addr) && (server.sin_addr.s_addr & 255) != 169) {
-                if (!g_instance) g_local = PrimaryAddress(server.sin_addr.s_addr);
-                std::thread(DirectoryWorker, server).detach();
-            } else LOGR("BA01: expected a private or loopback IPv4 address");
-        }
         LOGR("xnet: %s address %s", g_instance ? "loopback instance" : "LAN", Ip(g_local).c_str());
         if (!g_instance && app::kGame.network_link) {
             g_broadcast = LanBroadcast(g_local);
@@ -371,20 +294,6 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
 int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
     if (!to) return ::send(s, reinterpret_cast<const char*>(data), len, 0);
     sockaddr_in d = *to;
-    if (g_directory && d.sin_addr.s_addr == INADDR_BROADCAST && ntohs(d.sin_port) == 1002) {
-        std::vector<uint32_t> targets;
-        {
-            std::lock_guard lock(g_directory_lock);
-            targets = g_targets;
-        }
-        for (uint32_t ip : targets) {
-            d.sin_addr.s_addr = ip;
-            if (::sendto(s, reinterpret_cast<const char*>(data), len, 0,
-                         reinterpret_cast<const sockaddr*>(&d), sizeof d) < 0)
-                LOG_FIRST(5, "BA01: discovery send failed (%d)", WSAGetLastError());
-        }
-        return len;
-    }
     if (d.sin_addr.s_addr == INADDR_BROADCAST && !g_instance) {
         BOOL on = TRUE;
         if (::setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&on), sizeof(on)) != 0)
@@ -526,8 +435,6 @@ void Random(uint32_t va, uint32_t n) {
 
 namespace xnet {
 
-void SetHosting(bool hosting) { g_hosting = hosting; }
-
 void ReportTraffic(double seconds, double fps) {
     std::lock_guard<std::mutex> lock(g_lock);
     for (auto& [id, socket] : g_sockets) {
@@ -544,7 +451,6 @@ void ReportTraffic(double seconds, double fps) {
 }
 
 void CloseSockets() {
-    SetHosting(false);
     std::lock_guard<std::mutex> lock(g_lock);
     for (auto& [id, socket] : g_sockets) ::closesocket(socket.s);
     g_sockets.clear();
