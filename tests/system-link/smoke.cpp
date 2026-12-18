@@ -5,9 +5,19 @@ int instance = 0;
 int app::Instance() { return instance; }
 app::Settings& app::Get() { static Settings settings; return settings; }
 std::recursive_mutex& app::UiLock() { static std::recursive_mutex lock; return lock; }
-const app::GameInfo app::kGame = {.network_link = app::SystemLinkRequested()};
+const app::GameInfo app::kGame = {.title_id = 0x55530037, .network_link = app::SystemLinkRequested()};
 
 int main() {
+    app::Get().join_ip = "203.0.113.1";
+    assert(JoinAddress() == 0);
+    sockaddr_in outside{};
+    outside.sin_family = AF_INET;
+    outside.sin_addr.s_addr = htonl(0xcb007101);
+    assert(SendOnce(INVALID_SOCKET, nullptr, 0, &outside) == SOCKET_ERROR);
+    assert(WSAGetLastError() == WSAEACCES);
+    app::Get().join_ip = "192.168.1.10";
+    assert(JoinAddress() == htonl(0xc0a8010a));
+    app::Get().join_ip.clear();
     assert(test_XNetGetEthernetLinkStatus({}) == (app::SystemLinkRequested() ? kLinkUp : 0));
     _putenv_s("RS3_SYSTEM_LINK", "0");
     assert(!app::SystemLinkRequested());

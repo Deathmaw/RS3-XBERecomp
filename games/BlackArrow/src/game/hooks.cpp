@@ -17,6 +17,7 @@
 #include <unordered_map>
 
 #include "app/app.h"
+#include "live.h"
 #include "core/log.h"
 #include "xdk/hle.h"
 
@@ -106,7 +107,7 @@ X86_FUNC(sub_004468A0) {
 // way a console with no Live goes. Its other caller (0x197C10) gets the real answer.
 X86_EXTERN_FUNC(__imp__sub_0017E215);
 X86_FUNC(sub_0017E215) {
-    if (X86_MEM32(ctx.esp) == 0x3C7C43) {
+    if (!blackarrow::LivePreview() && X86_MEM32(ctx.esp) == 0x3C7C43) {
         static std::atomic<int> n{0};
         if (n++ < 3) LOGR("rs3ba: Xbox Live sign-in screen skipped");
         ctx.eax = 2;
@@ -253,4 +254,32 @@ X86_FUNC(sub_001B3800) {
         return;
     }
     __imp__sub_001B3800(ctx, base);
+}
+
+// Black Arrow's account enumeration at 0x1984AC supplies space for sixteen
+// 0x70-byte records and a separate count. This entry is local to the preview.
+X86_EXTERN_FUNC(__imp__sub_00402756);
+X86_FUNC(sub_00402756) {
+    if (!blackarrow::LivePreview() || X86_MEM32(ctx.esp) != 0x1984B1)
+        return __imp__sub_00402756(ctx, base);
+    uint32_t users = X86_MEM32(ctx.esp + 4), count = X86_MEM32(ctx.esp + 8);
+    ctx.esp += 12;
+    ctx.eax = 0x80004003;
+    if (!users || !count) return;
+    std::memset(base + users, 0, 0x700);
+    X86_MEM32(users) = 1;
+    constexpr char tag[] = "LocalPlayer";
+    std::memcpy(base + users + 0x0C, tag, sizeof tag);
+    X86_MEM32(count) = 1;
+    ctx.eax = 0;
+    LOGR("Live preview: one local account");
+}
+
+// Selecting an account reaches the native asynchronous logon request. Keep
+// the original result until a private service can actually complete the task.
+X86_EXTERN_FUNC(__imp__sub_00402761);
+X86_FUNC(sub_00402761) {
+    bool preview = blackarrow::LivePreview() && X86_MEM32(ctx.esp) == 0x1987B2;
+    __imp__sub_00402761(ctx, base);
+    if (preview) LOGR("Live preview: XOnlineLogon returned %08X", ctx.eax);
 }

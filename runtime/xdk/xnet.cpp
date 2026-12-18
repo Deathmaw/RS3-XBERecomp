@@ -3,7 +3,8 @@
 // WSANOTINITIALISED on their own, and the XOnline calls with XONLINE_E_NOT_INITIALIZED.
 // Addresses: an XNADDR's ina is the peer's real IPv4, so secure addresses map to IPs one to one.
 // With --instance N the game binds 127.0.0.N and a broadcast goes to the other loopback instances.
-// Join IP (a host past the LAN): the system link search's broadcasts also go to that address, and the host's
+// Black Arrow restricts System Link to private addresses. For other titles with a public Join IP,
+// the system link search's broadcasts also go to that address, and the host's
 // broadcasts (a LAN discovery may answer every search with one, to 255.255.255.255) go to the public addresses
 // that have reached it. With one peer (co-op) a LAN address in an XNADDR, which only means something on its
 // owner's LAN, stands for the peer's public one: the join address on the client, the address its packets come
@@ -124,6 +125,9 @@ bool Private(uint32_t a) {
            (b0 == 169 && b1 == 254);
 }
 
+// The Live service will have its own transport, independent of System Link.
+bool LanOnly() { return app::kGame.title_id == 0x55530037; }
+
 uint64_t NatKey(uint32_t address, uint16_t port) { return uint64_t(address) << 16 | port; }
 
 // the F10 join address, resolved when it changes; 0 for none
@@ -142,6 +146,10 @@ uint32_t JoinAddress() {
     if (text == last) return address;
     last = text;
     address = 0;
+    if (LanOnly()) {
+        if (::inet_pton(AF_INET, text.c_str(), &address) != 1 || !Private(address)) address = 0;
+        return address;
+    }
     addrinfo hints{};
     hints.ai_family = AF_INET;
     addrinfo* res = nullptr;
@@ -254,6 +262,10 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
     sockaddr_in src{};
     int sl = sizeof(src);
     int n = ::recvfrom(s, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0, reinterpret_cast<sockaddr*>(&src), &sl);
+    if (n >= 0 && LanOnly() && !Private(src.sin_addr.s_addr)) {
+        err = WSAEWOULDBLOCK;
+        return -1;
+    }
     if (n < 0) err = HostError();
     // Recv is called with g_lock held, including overlapped completions.
     if (auto it = g_sockets.find(sock); it != g_sockets.end() && it->second.port == htons(1000))
@@ -294,6 +306,10 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
 int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
     if (!to) return ::send(s, reinterpret_cast<const char*>(data), len, 0);
     sockaddr_in d = *to;
+    if (LanOnly() && d.sin_addr.s_addr != INADDR_BROADCAST && !Private(d.sin_addr.s_addr)) {
+        WSASetLastError(WSAEACCES);
+        return SOCKET_ERROR;
+    }
     if (d.sin_addr.s_addr == INADDR_BROADCAST && !g_instance) {
         BOOL on = TRUE;
         if (::setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&on), sizeof(on)) != 0)
@@ -501,7 +517,8 @@ HLE_STDCALL(XNetGetTitleXnAddr, 1) {
 HLE_STDCALL(XNetXnAddrToInAddr, 3) {
     uint32_t ina = R32(a[0]);
     if (!ina) return WSAEINVAL;
-    if (ina != g_local && Private(ina) && !g_instance) {
+    if (LanOnly() && !Private(ina)) return WSAEACCES;
+    if (!LanOnly() && ina != g_local && Private(ina) && !g_instance) {
         uint32_t join = JoinAddress(), remote = g_remote;
         if (join && !Private(join)) ina = join;
         else if (remote) ina = remote;
@@ -666,6 +683,7 @@ HLE_STDCALL(connect, 3) {
     Socket k = Find(a[0]);
     if (k.s == INVALID_SOCKET) return Fail(WSAENOTSOCK);
     sockaddr_in to = GuestAddr(a[1]);
+    if (LanOnly() && !Private(to.sin_addr.s_addr)) return Fail(WSAEACCES);
     if (::connect(k.s, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0) return 0;
     int e = HostError();
     if (e != WSAEWOULDBLOCK || k.nonblocking) return Fail(e);
@@ -687,6 +705,10 @@ HLE_STDCALL(accept, 3) {
         int len = sizeof(from);
         SOCKET s = ::accept(k.s, reinterpret_cast<sockaddr*>(&from), &len);
         if (s != INVALID_SOCKET) {
+            if (LanOnly() && !Private(from.sin_addr.s_addr)) {
+                ::closesocket(s);
+                return Fail(WSAEACCES);
+            }
             if (a[1]) std::memcpy(HostPtr(a[1]), &from, sizeof(from));
             if (a[2]) W32(a[2], sizeof(from));
             LOGI("xnet: accept %X from %s", a[0], Addr(from).c_str());

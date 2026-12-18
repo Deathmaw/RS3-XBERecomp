@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "app/app.h"
+#include "live.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "gpu/screen2d.h"
@@ -406,8 +407,8 @@ bool MenusFile(const char* path, std::vector<uint8_t>& data) {
     if (!EndsWith(path, "xboxdynamic.umd")) return false;
     int n = 0;
     ReplaceValue(data, "L_PressStart", StartToEnter, n);
-    ReplaceValue(data, "MainOffline_X", SignInToQuit, n);
-    LOGR("menus: %s, %d texts changed (PRESS ENTER, X Quit)", path, n);
+    if (!blackarrow::LivePreview()) ReplaceValue(data, "MainOffline_X", SignInToQuit, n);
+    LOGR("menus: %s, %d texts changed (PRESS ENTER, X %s)", path, n, blackarrow::LivePreview() ? "Sign In" : "Quit");
     return n > 0;
 }
 
@@ -420,7 +421,7 @@ std::atomic<bool> g_main_page{false};
 void MainMenuQuitPad(int port, input::Pad& p) {
     static bool held[4] = {};
     bool& was = held[port & 3];
-    if (!g_main_page || app::MenuOpen()) {
+    if (blackarrow::LivePreview() || !g_main_page || app::MenuOpen()) {
         was = p.analog[2] > 30;
         return;
     }
@@ -461,7 +462,7 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     }
     std::vector<Item> items = Items(base, page);
     std::vector<Row> rows = ListRows(base, page);
-    // Always grey Xbox Live. With no cable the game also greys System Link (0x1F288E: clears bit
+    // Grey Xbox Live outside the sign-in preview. With no cable the game also greys System Link (0x1F288E: clears bit
     // 0x02 of the state, tells its owner [[button + 0x28]] + 0x20); Xbox Live is greyed the same way here. A greyed one
     // with the focus hands it to Split Screen through the game's own focus call (0x376E60: edi the page, esi the button)
     if (std::strcmp(Name(base, page, 8), "P_Multiplayer") == 0) {
@@ -472,7 +473,7 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
             uint32_t b = it.button;
             const char* name = Name(base, b, 4);
             if (!(X86_MEM8(b + kState) & kEnabled)) continue;
-            if (std::strcmp(name, "B_Live") != 0 &&
+            if ((blackarrow::LivePreview() || std::strcmp(name, "B_Live") != 0) &&
                 (app::kGame.network_link || std::strcmp(name, "B_SystemLink") != 0)) continue;
             X86Context saved = ctx;
             if (X86_MEM32(page + kPageFocus) == b && split) {
