@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -150,6 +151,10 @@ std::string Sha1(const std::vector<uint8_t>& data);  // lower case hex
 // loaded; false after telling the player why the game cannot start, or when they chose not to start it yet
 bool PrepareGameCode(const GameFiles& game);
 int Instance();  // --instance N on the command line, 0 without: a second copy on this PC for system link tests
+inline bool SystemLinkRequested() {
+    const char* lan = std::getenv("RS3_SYSTEM_LINK");
+    return Instance() > 0 || (lan && lan[0] == '1' && lan[1] == '\0');
+}
 void* Window();  // HWND
 void WaitWhileUnfocused();  // focus_pause.cpp: the game thread, at its Swap
 // the window's display has Windows HDR on (told by the renderer each time it looks): the overlay says when HDR Output

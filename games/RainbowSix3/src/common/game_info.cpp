@@ -222,5 +222,5 @@ const app::GameInfo app::kGame = {
     .pad = MovementPad,                   // movement.cpp: the movement keys on the left stick
     .rumble = nullptr,                    // changes a rumble before it is set
     .issues = L"https://github.com/PepperBelly01/RS3-XBERecomp/issues/new",  // opened after a bug report (F10, a crash)
-    .network_link = false,                // no network play in this port: the game greys System Link itself (0x18F7E4)
+    .network_link = app::SystemLinkRequested(),
 };

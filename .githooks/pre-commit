@@ -1,0 +1,8 @@
+#!/bin/sh
+# Also reject force-added local content, including files inside ignored build trees.
+set -eu
+paths=$(git diff --cached --name-only --diff-filter=ACMRT --no-renames)
+if printf '%s\n' "$paths" | grep -Ei '(^|/)(isos|assets|generated|game-data|hdd[0-9]*|logs|CrashDumps|build|out|dist|release)/|^Game/|\.(iso|xbe|xpr|uax|utx|unr|u|usx|ukx|bik|dll)$|(^|/)x86_recomp\.[0-9]+\.cpp$'; then
+    echo "Commit blocked. Keep local game content and build products out of Git." >&2
+    exit 1
+fi

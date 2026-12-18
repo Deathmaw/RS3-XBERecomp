@@ -405,7 +405,7 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     std::vector<Row> rows = ListRows(base, page);
     // The main menu's Xbox Live greyed, as the game greys System Link with no network cable (GameInfo::network_link
     // false; 0x18F7E4 clears B_SystemLink's enabled bit and tells its owner, [[button + 0x28]] + 0x20; measured: it
-    // leaves B_Live enabled and refuses it only once picked). User, 2026-12-14: neither is supported in this port
+    // leaves B_Live enabled and refuses it only once picked). Keep Live disabled even with System Link enabled.
     if (g_main_page)
         for (const Item& it : items) {
             uint32_t b = it.button;

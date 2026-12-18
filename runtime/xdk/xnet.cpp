@@ -49,11 +49,35 @@ constexpr uint32_t kXnAddrEthernet = 0x02 | 0x04;         // ethernet, static ad
 constexpr DWORD kUdpConnReset = 0x9800000C;  // SIO_UDP_CONNRESET: off, or a send to a closed port fails the next recv
 constexpr int kLoopbackInstances = 8;
 
+// Application-level UDP timing. A gap covers both network delivery and the
+// game's polling cadence. Keep no packet contents or per-player identifiers.
+struct Traffic {
+    ULONGLONG last = 0;
+    unsigned packets = 0, bytes = 0, longest = 0, gaps = 0, errors = 0;
+    void Record(int size, int error = 0) {
+        if (size < 0) {
+            if (error != WSAEWOULDBLOCK) ++errors;
+            return;
+        }
+        auto now = GetTickCount64();
+        if (last) {
+            unsigned gap = unsigned(now - last);
+            longest = std::max(longest, gap);
+            if (gap >= 100) ++gaps;
+        }
+        last = now;
+        ++packets;
+        bytes += unsigned(size);
+    }
+    void Reset() { *this = Traffic{last}; }
+};
+
 struct Socket {
     SOCKET s = INVALID_SOCKET;
     bool udp = false;
     bool nonblocking = false;  // the guest's FIONBIO; the host socket is always nonblocking
     uint16_t port = 0;         // bound, network order
+    Traffic tx{}, rx{};
 };
 
 struct Span {
@@ -75,6 +99,7 @@ std::vector<PendingRecv> g_pending;
 std::once_flag g_init;
 int g_instance = 0;
 uint32_t g_local = 0;  // network order
+uint32_t g_broadcast = INADDR_BROADCAST;
 std::array<uint8_t, 8> g_kid{};
 std::unordered_map<uint32_t, std::array<uint8_t, kXnAddrSize>> g_peers;
 
@@ -144,6 +169,28 @@ uint32_t PrimaryAddress() {
     return addr;
 }
 
+// Send discovery through the same interface as the advertised XNADDR. A
+// limited broadcast can take a VPN or virtual adapter on a multi-homed PC.
+uint32_t LanBroadcast(uint32_t local) {
+    SOCKET s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return INADDR_BROADCAST;
+    INTERFACE_INFO interfaces[64]{};
+    DWORD bytes = 0;
+    int rc = WSAIoctl(s, SIO_GET_INTERFACE_LIST, nullptr, 0, interfaces, sizeof(interfaces),
+                      &bytes, nullptr, nullptr);
+    ::closesocket(s);
+    if (rc == 0) {
+        for (size_t i = 0; i < bytes / sizeof(INTERFACE_INFO); ++i) {
+            const auto& nic = interfaces[i];
+            if (!(nic.iiFlags & IFF_UP) || !(nic.iiFlags & IFF_BROADCAST) ||
+                (nic.iiFlags & IFF_LOOPBACK) || nic.iiAddress.AddressIn.sin_addr.s_addr != local) continue;
+            uint32_t mask = nic.iiNetmask.AddressIn.sin_addr.s_addr;
+            if (mask && ntohl(~mask) >= 3) return local | ~mask;
+        }
+    }
+    return INADDR_BROADCAST;
+}
+
 void Pump();
 
 void Init() {
@@ -152,7 +199,11 @@ void Init() {
         WSAStartup(MAKEWORD(2, 2), &wsa);
         g_instance = app::Instance();
         g_local = g_instance ? htonl(0x7F000000u | uint32_t(g_instance)) : PrimaryAddress();
-        LOGI("xnet: %s address %s", g_instance ? "loopback instance" : "LAN", Ip(g_local).c_str());
+        LOGR("xnet: %s address %s", g_instance ? "loopback instance" : "LAN", Ip(g_local).c_str());
+        if (!g_instance && app::kGame.network_link) {
+            g_broadcast = LanBroadcast(g_local);
+            LOGR("xnet: discovery broadcast %s", Ip(g_broadcast).c_str());
+        }
         std::thread(Pump).detach();
     });
 }
@@ -203,8 +254,11 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
     sockaddr_in src{};
     int sl = sizeof(src);
     int n = ::recvfrom(s, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0, reinterpret_cast<sockaddr*>(&src), &sl);
+    if (n < 0) err = HostError();
+    // Recv is called with g_lock held, including overlapped completions.
+    if (auto it = g_sockets.find(sock); it != g_sockets.end() && it->second.port == htons(1000))
+        it->second.rx.Record(n, n < 0 ? err : 0);
     if (n < 0) {
-        err = HostError();
         if (err != WSAEWOULDBLOCK) LOG_FIRST(20, "xnet: recv %X failed (%d)", sock, err);
         return -1;
     }
@@ -217,6 +271,12 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
     }
     if (done < n) LOG_FIRST(10, "xnet: %d byte datagram cut to %d", n, done);
     uint32_t peer = src.sin_addr.s_addr;
+    if (!g_instance && ntohs(src.sin_port) == 1002 && peer != g_local) {
+        static std::atomic<unsigned> received{0};
+        unsigned count = ++received;
+        if (count <= 8 || count % 60 == 0)
+            LOGR("xnet: discovery RX #%u from %s (%d bytes)", count, Addr(src).c_str(), n);
+    }
     if (peer != g_local && !Private(peer)) {
         if (g_remote.exchange(peer) != peer) LOGI("xnet: peer %s", Addr(src).c_str());
         auto it = g_sockets.find(sock);
@@ -234,7 +294,10 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
 int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
     if (!to) return ::send(s, reinterpret_cast<const char*>(data), len, 0);
     sockaddr_in d = *to;
-    if (d.sin_addr.s_addr == INADDR_BROADCAST) {
+    if (d.sin_addr.s_addr == INADDR_BROADCAST && !g_instance) {
+        BOOL on = TRUE;
+        if (::setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&on), sizeof(on)) != 0)
+            return SOCKET_ERROR;
         std::vector<sockaddr_in> also;
         if (uint32_t join = JoinAddress()) {
             also.push_back(d);
@@ -250,7 +313,8 @@ int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
         }
         for (const sockaddr_in& a : also)
             ::sendto(s, reinterpret_cast<const char*>(data), len, 0, reinterpret_cast<const sockaddr*>(&a), sizeof(a));
-    } else {
+        d.sin_addr.s_addr = g_broadcast;
+    } else if (d.sin_addr.s_addr != INADDR_BROADCAST) {
         std::lock_guard<std::mutex> lock(g_nat_lock);
         auto it = g_nat.find(NatKey(d.sin_addr.s_addr, d.sin_port));
         if (it != g_nat.end()) d.sin_port = it->second;
@@ -263,12 +327,30 @@ int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
         }
         return len;
     }
-    return ::sendto(s, reinterpret_cast<const char*>(data), len, 0, reinterpret_cast<const sockaddr*>(&d), sizeof(d));
+    int sent = ::sendto(s, reinterpret_cast<const char*>(data), len, 0, reinterpret_cast<const sockaddr*>(&d), sizeof(d));
+    if (!g_instance && ntohs(d.sin_port) == 1002) {
+        int error = sent < 0 ? WSAGetLastError() : 0;
+        static std::atomic<unsigned> attempts{0};
+        unsigned count = ++attempts;
+        if (count <= 8 || count % 60 == 0)
+            LOGR("xnet: discovery TX #%u to %s (%d bytes, error %d)", count, Addr(d).c_str(), sent, error);
+        if (error) WSASetLastError(error);
+    }
+    return sent;
 }
 
 int Send(uint32_t sock, SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
     int n = SendOnce(s, data, len, to);
-    if (n < 0) LOG_FIRST(20, "xnet: send %X failed (%d)", sock, WSAGetLastError());
+    int error = n < 0 ? WSAGetLastError() : 0;
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        if (auto it = g_sockets.find(sock); it != g_sockets.end() && it->second.port == htons(1000))
+            it->second.tx.Record(n, error);
+    }
+    if (n < 0) {
+        LOG_FIRST(20, "xnet: send %X failed (%d)", sock, error);
+        WSASetLastError(error);
+    }
     return n;
 }
 
@@ -352,6 +434,21 @@ void Random(uint32_t va, uint32_t n) {
 }  // namespace
 
 namespace xnet {
+
+void ReportTraffic(double seconds, double fps) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    for (auto& [id, socket] : g_sockets) {
+        if (!socket.udp || socket.port != htons(1000)) continue;
+        auto& tx = socket.tx;
+        auto& rx = socket.rx;
+        LOGR("xnet: gameplay %X %.2fs %.1f fps | TX %u packets %u bytes maxgap %u ms gaps>=100ms %u errors %u "
+             "| RX %u packets %u bytes maxgap %u ms gaps>=100ms %u errors %u",
+             id, seconds, fps, tx.packets, tx.bytes, tx.longest, tx.gaps, tx.errors,
+             rx.packets, rx.bytes, rx.longest, rx.gaps, rx.errors);
+        tx.Reset();
+        rx.Reset();
+    }
+}
 
 void CloseSockets() {
     std::lock_guard<std::mutex> lock(g_lock);
@@ -494,7 +591,13 @@ HLE_STDCALL(closesocket, 1) {
         else
             i++;
     }
-    ::closesocket(it->second.s);
+    if (::closesocket(it->second.s) == SOCKET_ERROR) {
+        int error = WSAGetLastError();
+        LOGR("xnet: close %X failed (%d)", a[0], error);
+        return Fail(error);
+    }
+    if (it->second.port)
+        LOGR("xnet: closed %X port %u", a[0], unsigned(ntohs(it->second.port)));
     g_sockets.erase(it);
     return 0;
 }
@@ -548,10 +651,10 @@ HLE_STDCALL(bind, 3) {
     if (g_instance && at.sin_addr.s_addr == INADDR_ANY) at.sin_addr.s_addr = g_local;
     if (::bind(k.s, reinterpret_cast<sockaddr*>(&at), sizeof(at)) != 0) {
         int e = HostError();
-        LOGW("xnet: bind %X to %s failed (%d)", a[0], Addr(at).c_str(), e);
+        LOGR("xnet: bind %X to %s failed (%d)", a[0], Addr(at).c_str(), e);
         return Fail(e);
     }
-    LOGI("xnet: bind %X to %s", a[0], Addr(at).c_str());
+    LOGR("xnet: bind %X to %s", a[0], Addr(at).c_str());
     sockaddr_in me{};
     int len = sizeof(me);
     ::getsockname(k.s, reinterpret_cast<sockaddr*>(&me), &len);

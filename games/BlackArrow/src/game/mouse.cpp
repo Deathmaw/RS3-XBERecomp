@@ -54,7 +54,7 @@ const char* const kKnown[] = {
     "m_bPeekingLeft", "StandPeekRWalkFront", "StandPeekRWalkRight", "StandPeekLWalkFront", "StandPeekLWalkRight",
     "CrouchPeekRWalkFront", "CrouchPeekRWalkRight", "CrouchPeekLWalkFront", "CrouchPeekLWalkRight", "Physics", "bRun",
     "m_InteractionInventory", "m_fReloadTimer", "m_bShowMenu", "m_rRotationOffset",
-    "aTurnJoystick", "aLookUpJoystick"};
+    "aTurnJoystick", "aLookUpJoystick", "NetMode", "NetClientMaxTickRate", "HandleWalking"};
 
 const std::vector<uint32_t>& NameIndexes(uint8_t* base, const char* text) {
     static std::unordered_map<std::string, std::vector<uint32_t>> cache;
@@ -216,18 +216,51 @@ bool IsPeekWalkName(uint8_t* base, uint32_t index) {
 // the controller's variables, looked up again for each new controller (each map has its own)
 struct Controller {
     uint32_t object = 0;
+    uint32_t net_mode = 0, client_rate = 0;
+    uint32_t walking_fn = 0;
+    bool diagonal = false;
     uint32_t rotation = 0, level = 0, pauser = 0, fov = 0, default_fov = 0, pawn = 0, view_target = 0;
     float wide_fov = 0;  // the widest DefaultFOV seen: the unzoomed angle
 } g_pc;
 
+// HandleWalking checks both axes against 0.5 before it checks the normal
+// run threshold. Use the normal threshold for a keyboard diagonal only.
+// Validate the loaded UFunction and both float operands before changing either.
+bool DiagonalWalk(uint8_t* base, bool enable) {
+    uint32_t fn = g_pc.walking_fn;
+    if (!fn || !Readable(fn, 0x4C) || X86_MEM32(fn + 0x44) != 0x182) return false;
+    uint32_t code = X86_MEM32(fn + 0x40);
+    if (!Readable(code, 0x182)) return false;
+    float expected = g_pc.diagonal ? 0.90f : 0.50f;
+    for (uint32_t at : {0x83u, 0x94u}) {
+        float value;
+        std::memcpy(&value, base + code + at, sizeof value);
+        if (X86_MEM8(code + at - 1) != 0x1E || value != expected) return false;
+    }
+    if (enable != g_pc.diagonal) {
+        float threshold = enable ? 0.90f : 0.50f;
+        for (uint32_t at : {0x83u, 0x94u})
+            std::memcpy(base + code + at, &threshold, sizeof threshold);
+        g_pc.diagonal = enable;
+    }
+    return true;
+}
+
 void Learn(uint8_t* base, uint32_t controller) {
     if (controller == g_pc.object) return;
+    if (g_pc.diagonal) DiagonalWalk(base, false);
     g_pc = {};
     g_pc.object = controller;
     g_pc.rotation = Offset(base, controller, "Rotation");
     g_pc.level = Offset(base, controller, "Level");
     uint32_t level = g_pc.level ? X86_MEM32(controller + g_pc.level) : 0;
     if (Readable(level, 0x40)) g_pc.pauser = Offset(base, level, "Pauser");
+    if (app::kGame.network_link && Readable(level, 0x40)) {
+        g_pc.net_mode = Offset(base, level, "NetMode");
+        g_pc.client_rate = Offset(base, controller, "NetClientMaxTickRate");
+        for (auto name : NameIndexes(base, "HandleWalking"))
+            if ((g_pc.walking_fn = Field(base, controller, name))) break;
+    }
     g_pc.pawn = Offset(base, controller, "Pawn");
     g_pc.view_target = Offset(base, controller, "ViewTarget");
     g_pc.fov = Offset(base, controller, "FovAngle");
@@ -262,6 +295,8 @@ void SlotWheel(uint32_t inventory, uint32_t show_at, uint32_t show_mask);  // in
 void AddOverlayMakers();  // overlays.cpp
 const char* ScopeGroup(bool wide, float aspect);
 float WalkScale();  // movement.cpp
+void SetNetworkClient(bool client, bool diagonal_ready);  // movement.cpp
+bool KeyboardDiagonalWalk();
 void SwayUpdate(bool play);  // sway.cpp
 void SwayViewport(uint32_t viewport);
 void SwayLook(int32_t yaw, int32_t pitch);
@@ -312,7 +347,10 @@ X86_EXTERN_FUNC(__imp__sub_001A5260);
 X86_FUNC(sub_001A5260) {
     uint32_t viewport = ctx.ecx, reset = X86_MEM32(ctx.esp + 4);
     __imp__sub_001A5260(ctx, base);
-    if (reset) return;
+    if (reset) {
+        if (g_pc.diagonal) DiagonalWalk(base, false);
+        return;
+    }
     uint32_t client = X86_MEM32(viewport + kClient);
     uint32_t list = client ? X86_MEM32(client + kViewports) : 0;
     int count = list && Readable(client + kViewports + 4, 4) ? int(X86_MEM32(client + kViewports + 4)) : 0;
@@ -338,6 +376,26 @@ X86_FUNC(sub_001A5260) {
     // widescreen.cpp: the front end (no pawn) and a cutscene (the camera on something other than the pawn) are shown
     // 4:3 as made; play is the monitor's shape
     uint32_t own = pawn ? X86_MEM32(controller + g_pc.pawn) : 0;
+    // The stock client batches movement for up to three frames at 30 FPS.
+    // Change only the local System Link client's send limit after possession.
+    bool network_client = false;
+    if (own && g_pc.net_mode) {
+        uint32_t level = X86_MEM32(controller + g_pc.level);
+        network_client = level && Readable(level + g_pc.net_mode, 1) &&
+                         X86_MEM8(level + g_pc.net_mode) == 3;  // NM_Client
+    }
+    bool diagonal_ready = false;
+    if (network_client || g_pc.diagonal)
+        diagonal_ready = DiagonalWalk(base, network_client && KeyboardDiagonalWalk());
+    SetNetworkClient(network_client, diagonal_ready);
+    if (network_client && g_pc.client_rate) {
+        uint32_t rate = controller + g_pc.client_rate;
+        if (Readable(rate, 4) && X86_MEMF32(rate) == 15.0f) {
+            X86_MEMF32(rate) = 60.0f;
+            LOGR("System Link: client movement limit raised from 15 to 60 Hz");
+            LOGR("System Link: keyboard diagonal walk %s", diagonal_ready ? "enabled" : "slow fallback");
+        }
+    }
     uint32_t target = g_pc.view_target ? X86_MEM32(controller + g_pc.view_target) : 0;
     bool cutscene = pawn && target && target != own;
     static int was_shape = -1;

@@ -461,8 +461,7 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     }
     std::vector<Item> items = Items(base, page);
     std::vector<Row> rows = ListRows(base, page);
-    // The Multiplayer page's Xbox Live and System Link greyed, Split Screen kept (user, 2026-12-14: no network play
-    // in this port). With no cable (GameInfo::network_link) the game greys System Link itself (0x1F288E: clears bit
+    // Always grey Xbox Live. With no cable the game also greys System Link (0x1F288E: clears bit
     // 0x02 of the state, tells its owner [[button + 0x28]] + 0x20); Xbox Live is greyed the same way here. A greyed one
     // with the focus hands it to Split Screen through the game's own focus call (0x376E60: edi the page, esi the button)
     if (std::strcmp(Name(base, page, 8), "P_Multiplayer") == 0) {
@@ -473,7 +472,8 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
             uint32_t b = it.button;
             const char* name = Name(base, b, 4);
             if (!(X86_MEM8(b + kState) & kEnabled)) continue;
-            if (std::strcmp(name, "B_Live") != 0 && std::strcmp(name, "B_SystemLink") != 0) continue;
+            if (std::strcmp(name, "B_Live") != 0 &&
+                (app::kGame.network_link || std::strcmp(name, "B_SystemLink") != 0)) continue;
             X86Context saved = ctx;
             if (X86_MEM32(page + kPageFocus) == b && split) {
                 ctx.edi = page;

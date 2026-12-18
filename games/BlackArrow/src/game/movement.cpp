@@ -35,6 +35,8 @@ constexpr float kStepStick[] = {0.45f, 0.50f, 0.575f, 0.675f, 0.775f, 0.85f};
 constexpr int kTopStep = 5;
 int g_step = kTopStep;
 std::atomic<bool> g_near_door{false};
+std::atomic<bool> g_network_client{false};
+std::atomic<bool> g_diagonal_ready{false}, g_diagonal_walk{false};
 
 float g_scale = 1;  // the game's walking speeds times this: 1 the game's own (no keys moving)
 float g_stick_x = 0, g_stick_y = 0;  // where the keys point a thumb's stick, for the weapon's lean (sway.cpp)
@@ -51,6 +53,13 @@ void InGameMenu(bool menu) { g_in_menu = menu; }
 
 // mouse.cpp: the walking speeds' scale now (1 when the keys move nothing or run)
 float WalkScale() { return g_scale; }
+
+void SetNetworkClient(bool client, bool diagonal_ready) {
+    g_network_client = client;
+    g_diagonal_ready = client && diagonal_ready;
+}
+
+bool KeyboardDiagonalWalk() { return g_diagonal_walk; }
 
 // sway.cpp: where a thumb would hold the stick for this speed (walk 0.85, the slowest 0.5, run 1; a diagonal's
 // length the same), for the weapon's lean only
@@ -181,7 +190,9 @@ bool SlotPicking();                // inventory.cpp
 
 void MovementPad(int port, input::Pad& p) {
     MainMenuQuitPad(port, p);  // menus.cpp: X on the main menu quits (any port: the controller too)
+    if (input::KeyboardPort() < 0) g_diagonal_walk = false;
     if (port != input::KeyboardPort()) return;
+    g_diagonal_walk = false;
     // Black Arrow works a door with the D-pad's up and down anywhere in its wide door area, not only with the prompt up
     // as Rainbow Six 3 (user, 2026-12-12: slowing down with the wheel past a half-open door closed it on him). From the
     // keyboard and mouse, in play, those presses reach the game only beside a door with its prompt (mouse.cpp NearDoor);
@@ -219,7 +230,14 @@ void MovementPad(int port, input::Pad& p) {
     g_stick_x = float(x) * thumb;
     g_stick_y = float(y) * thumb;
     float level = 1.0f;    // run: the full stick
-    if (!run) {
+    if (!run && g_network_client) {
+        // The host simulates the received stick without our local speed multiplier.
+        level = slowest ? kLowestStep : walk_stick;
+        if (x && y) {
+            if (!g_diagonal_ready || level == kLowestStep) level = kLowestStepDiagonal;
+            else g_diagonal_walk = true;
+        }
+    } else if (!run) {
         level = x && y ? kLowestStepDiagonal : kLowestStep;
         // the lowest step is half the walking speed (250 standing)
         g_scale = (slowest ? kSlowestSpeed : walk) / (250.0f * 0.5f);

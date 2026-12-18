@@ -210,3 +210,47 @@ X86_FUNC(sub_000161D0) {
     ctx.eax = 0;
     ctx.esp += 16;
 }
+
+// Winsock has no Xbox QoS service. Acknowledge both ends of the listener's
+// lifetime. Failure at startup aborts hosting. Failure at shutdown branches
+// past closesocket at 0x24B4B9, leaving the previous match bound to UDP 1000.
+X86_EXTERN_FUNC(__imp__sub_0043105E);
+X86_FUNC(sub_0043105E) {
+    const uint32_t caller = X86_MEM32(ctx.esp);
+    if (app::kGame.network_link && (caller == 0x24BD32 || caller == 0x24B4AA)) {
+        LOGR("System Link: %s", caller == 0x24BD32 ? "hosting without Xbox QoS probes" : "releasing listener");
+        ctx.eax = 0;
+        ctx.esp += 24;  // return address and five arguments
+        return;
+    }
+    __imp__sub_0043105E(ctx, base);
+}
+
+// The pending level polls XNetGetConnectStatus before processing the next reply.
+// The guest XNet object is absent under Winsock, so its fallback always reports
+// LOST (3). A mapped peer is ready for UDP. Unreal still handles handshake timeouts.
+X86_EXTERN_FUNC(__imp__sub_0043125F);
+X86_FUNC(sub_0043125F) {
+    if (app::kGame.network_link && X86_MEM32(ctx.esp) == 0x24B44C && X86_MEM32(ctx.esp + 4)) {
+        ctx.eax = 2;  // XNET_CONNECT_STATUS_CONNECTED
+        ctx.esp += 8;
+        return;
+    }
+    __imp__sub_0043125F(ctx, base);
+}
+
+// Returning to the match list can leave entries at +0xAC after the result
+// buffer at +0x70 has gone away. The next poll reads null+8 at 0x1B3854.
+// Use this routine's own failure return so its caller skips the result update.
+X86_EXTERN_FUNC(__imp__sub_001B3800);
+X86_FUNC(sub_001B3800) {
+    if (app::kGame.network_link && X86_MEM32(ctx.esp) == 0x1B3932 &&
+        !X86_MEM32(ctx.edi + 0x70) && int32_t(X86_MEM32(ctx.edi + 0xAC)) > 0) {
+        static std::atomic<int> reported{0};
+        if (reported++ < 3) LOGR("System Link: match list poll without a result buffer");
+        ctx.eax = 0x80004005;
+        ctx.esp += 4;
+        return;
+    }
+    __imp__sub_001B3800(ctx, base);
+}

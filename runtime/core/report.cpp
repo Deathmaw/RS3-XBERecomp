@@ -39,6 +39,10 @@ namespace dsound {
 void DumpRecentSound();  // xdk/dsound.cpp
 }
 
+namespace xnet {
+void ReportTraffic(double seconds, double fps);
+}
+
 namespace fs = std::filesystem;
 
 namespace report {
@@ -73,11 +77,19 @@ void Watch() {
     using clock = std::chrono::steady_clock;
     uint32_t last = d3d::Presents(), status_from = last;
     auto changed = clock::now(), status_at = changed;
+    auto traffic_at = changed;
+    uint32_t traffic_from = last;
     bool frozen = false;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         auto now = clock::now();
         uint32_t presents = d3d::Presents();
+        if (app::kGame.network_link && now - traffic_at >= std::chrono::seconds(5)) {
+            double seconds = std::chrono::duration<double>(now - traffic_at).count();
+            xnet::ReportTraffic(seconds, (presents - traffic_from) / seconds);
+            traffic_at = now;
+            traffic_from = presents;
+        }
         // in the background the game may be paused at its Swap on purpose (pause on focus loss): not a freeze
         if (presents != last || !InFront()) {
             if (frozen && presents != last)

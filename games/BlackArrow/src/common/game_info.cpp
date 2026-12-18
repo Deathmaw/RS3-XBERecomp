@@ -226,5 +226,5 @@ const app::GameInfo app::kGame = {
     .rumble = nullptr,                    // changes a rumble before it is set
     .texture_swap = KeyIconSwap,          // key_icons.cpp: split screen, the keyboard icons on its player's view only
     .issues = L"https://github.com/PepperBelly01/RS3-XBERecomp/issues/new",  // opened after a bug report (F10, a crash)
-    .network_link = false,                // no network play in this port: the game greys System Link itself (0x1F288E)
+    .network_link = app::SystemLinkRequested(),
 };

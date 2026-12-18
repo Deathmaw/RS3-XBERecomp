@@ -7,3 +7,24 @@
 .vs/
 .vscode/
 .idea/
+
+# Local disc images, extracted content, recompilation output and per-instance data
+/isos/
+*.iso
+*.xbe
+*.xpr
+*.uax
+*.utx
+*.unr
+*.u
+*.usx
+*.ukx
+*.bik
+*.dll
+assets/
+generated/
+hdd*/
+logs/
+CrashDumps/
+/games/*/dist/
+/games/*/release/
