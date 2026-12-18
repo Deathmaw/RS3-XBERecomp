@@ -1,5 +1,7 @@
 # Tom Clancy's Rainbow Six 3 and Rainbow Six 3: Black Arrow - XBE Recomp
 
+**This fork adds experimental System Link for Black Arrow.** See [installation and LAN testing](SYSTEM_LINK.md) for the patch for [PepperBelly01's v0.9 release](https://github.com/PepperBelly01/RS3-XBERecomp/releases/tag/v0.9).
+
 An unofficial native PC port of the original Xbox versions of Tom Clancy's Rainbow Six 3 and Rainbow Six 3: Black Arrow. Both games are started from one launcher and share their settings.
 
 This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) tool.

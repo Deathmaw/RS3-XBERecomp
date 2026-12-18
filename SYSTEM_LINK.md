@@ -1,6 +1,19 @@
 ## Experimental System Link
 
-This branch enables the existing XNet/Winsock path in both games on request. It requires a build from this branch. The stock v0.9 binaries ignore the new setting. Xbox Live remains disabled.
+### Black Arrow patch for v0.9
+
+1. Start with the complete [RS3Recomp-0.9.zip release](https://github.com/PepperBelly01/RS3-XBERecomp/releases/tag/v0.9) on both PCs. Close the launcher and both games. Keep a backup of the original `BlackArrow/BlackArrow.exe` and `compiler/BlackArrow.lib`.
+2. Extract the patch into the folder containing `RS3Launcher.exe`. Allow replacement of those two files. Keep the original shared compiler and your own game in `assets`.
+3. Run `Play Black Arrow System Link.bat`. Let Black Arrow rebuild its local DLL if prompted. The usual launcher still starts in offline mode by default.
+4. Use a trusted private LAN. Allow private network access if Windows prompts. Choose Multiplayer → System Link. Host with Y, select the map, then refresh with X and join with A on the second PC.
+
+To roll back, close both games, restore both original files and remove the added batch file. Let the original launcher rebuild the local game code. Your settings and profiles are separate from the patch.
+
+The patch covers Black Arrow only. The source also contains an unverified opt-in path for Rainbow Six 3. Xbox Live remains disabled. The original v0.9 executables ignore the environment variable.
+
+### Building the patch
+
+After building the Black Arrow release target, run `./tools/package-black-arrow-patch.ps1` from the repository root in PowerShell. The script packages only the executable, its matching import library, the opt-in launcher, instructions and license. The shared v0.9 compiler links the game DLL against the library. Using the original library misses the new System Link hooks.
 
 ### Two PCs on a trusted LAN
 
@@ -48,7 +61,7 @@ From a completed source build run `games\BlackArrow\run_system_link.bat`. Give e
 2. Wait for the host lobby. On the client use X to refresh the list and A to join.
 3. Confirm both names appear in the lobby. Press X on both controllers to ready up.
 
-Two local instances reached the same lobby and entered first-person play on Agora in Athens. The test used temporary controller input and diagnostics, removed before the final rebuild. Both rebuilt instances booted. Separate PCs, extended sessions, reconnects, co-op and the original Rainbow Six 3 remain unverified.
+Two PCs joined a Black Arrow Mission over LAN. Local tests also exercised rehosting and keyboard walking. The client uses native movement speeds so the host and client agree on the player's pace. The diagonal walking adjustment was tested locally. If the loaded walking script has an unexpected layout, diagonal input falls back to a slow walk.
 
 Black Arrow uses two title-specific workarounds. The host acknowledges the optional Xbox QoS listener without serving probes. During the client handshake a nonzero destination is treated as ready for UDP, leaving session acceptance and timeouts to the game. Xbox Live remains disabled.
 

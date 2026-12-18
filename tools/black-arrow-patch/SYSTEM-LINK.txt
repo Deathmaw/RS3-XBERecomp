@@ -1,0 +1,21 @@
+Black Arrow System Link - experimental patch for RS3Recomp 0.9
+
+Use the full original RS3Recomp-0.9.zip on both PCs.
+https://github.com/PepperBelly01/RS3-XBERecomp/releases/tag/v0.9
+
+Close both games and the launcher. Back up BlackArrow/BlackArrow.exe
+and compiler/BlackArrow.lib outside the installation. Extract this ZIP
+beside RS3Launcher.exe, replacing both files. Keep the original compiler
+and your own game in assets. No game data is included.
+
+Start Play Black Arrow System Link.bat and allow the local game code
+to rebuild. Allow private network access on a trusted LAN. This uses
+ordinary UDP without Xbox packet security. Xbox Live is disabled.
+
+Choose Multiplayer > System Link. Host with Y, accept and pick a map.
+Refresh with X and join with A on the other PC. Ready up with X.
+Leave join_ip empty for automatic discovery. Shared settings.toml is
+beside RS3Launcher.exe. Use the usual launcher for offline play.
+
+To uninstall, close both games, restore both original files and remove
+the added launcher and patch notes. Allow the local DLL to rebuild.
