@@ -58,3 +58,44 @@ class AccountTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join()
+
+    def test_match_directory(self):
+        request = self.db.request
+        host = request("register", self.data)[1].split()[1].encode()
+        other = request("register", b"Visitor\nthrowaway-password")[1].split()[1].encode()
+        attrs = [0] * 18
+        attrs[14] = 4
+        attrs[1] = 3
+        attrs[17] = 2
+        info = accounts.LISTING.pack(1, 7, 0, 0, *attrs, b"")
+        def search(token, mode=accounts.ANY, category=accounts.ANY):
+            filters = accounts.FILTERS.pack(4, mode, category, 0, 16, *([accounts.ANY] * 4))
+            return request("matches/search", token + filters)
+
+        self.assertEqual(request("matches/create", b"x"*64 + info)[0], 401)
+        self.assertEqual(request("matches/create", host + info[:-1])[0], 400)
+        status, sid = request("matches/create", host + info)
+        self.assertEqual(status, 200)
+        old = sid
+        status, sid = request("matches/create", host + info)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(old, sid)
+        self.assertEqual(request("matches/delete", host + old)[0], 404)
+        self.assertEqual(search(host), (200, b""))
+        self.assertEqual(search(other, category=3), (200, b""))
+        self.assertTrue(search(other, category=2)[1])
+        self.assertEqual(search(other, 2), (200, b""))
+        self.assertEqual(search(other, 3), (200, sid + info + "Test_User".encode("utf-16le").ljust(34, b"\0")))
+        for action in ("update", "heartbeat", "delete"):
+            self.assertEqual(request("matches/" + action, other + sid)[0], 404)
+        full = accounts.LISTING.pack(8, 0, 0, 0, *attrs, b"")
+        self.assertEqual(request("matches/update", host + sid + full)[0], 200)
+        self.assertEqual(search(other), (200, b""))
+        self.assertEqual(request("matches/heartbeat", host + sid)[0], 200)
+        self.assertEqual(request("matches/delete", host + sid)[0], 200)
+        sid = request("matches/create", host + info)[1]
+        with patch("accounts.time.time", return_value=accounts.time.time() + accounts.LEASE + 1):
+            self.assertEqual(search(other), (200, b""))
+        request("matches/create", host + info)
+        request("logout", host)
+        self.assertEqual(search(other), (200, b""))

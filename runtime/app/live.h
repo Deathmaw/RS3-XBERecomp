@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <future>
 
 namespace live {
 struct Config {
@@ -16,6 +17,11 @@ struct State {
     uint64_t id = 0;
     std::string status = "Signed out";
 };
+struct MatchReply {
+    unsigned status = 0;
+    std::string data;
+};
+std::future<MatchReply> MatchRequest(std::wstring action, std::string payload);
 State Current();
 void Configure(const Config& config);
 bool Valid(const Config& config);

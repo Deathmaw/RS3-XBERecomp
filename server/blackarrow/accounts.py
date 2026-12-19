@@ -5,6 +5,7 @@ import hmac
 import re
 import secrets
 import sqlite3
+import struct
 import threading
 import time
 from contextlib import closing
@@ -29,6 +30,9 @@ class Accounts:
         with closing(sqlite3.connect(path)) as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS matches (
+                    id BLOB PRIMARY KEY, owner BLOB UNIQUE NOT NULL,
+                    info BLOB NOT NULL, expires INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS accounts (
                     id INTEGER PRIMARY KEY, tag TEXT UNIQUE COLLATE NOCASE NOT NULL,
                     salt BLOB NOT NULL, verifier BLOB NOT NULL);
@@ -40,11 +44,14 @@ class Accounts:
     def request(self, action, data):
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
             now = int(time.time())
+            if action.startswith("matches/"):
+                return match_request(db, action[8:], data, now)
             if action in ("refresh", "logout"):
                 if not re.fullmatch(rb"[0-9a-f]{64}", data):
                     return 400, ""
                 key = digest(data)
                 if action == "logout":
+                    db.execute("DELETE FROM matches WHERE owner=?", (key,))
                     db.execute("DELETE FROM sessions WHERE digest=?", (key,))
                     return 204, ""
                 cur = db.execute("UPDATE sessions SET expires=? WHERE digest=? AND expires>?",
@@ -81,6 +88,80 @@ class Accounts:
             return 200, f"{uid:016x} {token} {tag}"
 
 
+# Slots, eighteen numeric attributes indexed in the title's publication order,
+# and a bounded UTF-16 lobby label. No pointers or network addresses cross the API.
+LISTING = struct.Struct("<4I18I66s")
+FILTERS = struct.Struct("<9I")
+ANY = 0xffffffff
+LEASE = 90
+
+
+def accepts(info, query):
+    used, free, private, reserved, *attrs = LISTING.unpack(info)
+    version, mode, category, minimum, maximum, *options = query
+    if not free or not minimum <= used + free + private + reserved <= maximum:
+        return False
+    # Procedure 3. The original service's optional filter mapping is provisional.
+    fields = (attrs[14], attrs[1], attrs[17], attrs[6], attrs[2], attrs[8], attrs[13])
+    return all(want == ANY or want == got
+               for want, got in zip((version, mode, category, *options), fields))
+
+
+def match_request(db, action, data, now):
+    token, body = data[:64], data[64:]
+    if not re.fullmatch(rb"[0-9a-f]{64}", token):
+        return 401, ""
+    owner = digest(token)
+    db.execute("BEGIN IMMEDIATE")
+    if not db.execute("SELECT 1 FROM sessions WHERE digest=? AND expires>?", (owner, now)).fetchone():
+        return 401, ""
+    db.execute("DELETE FROM matches WHERE expires<=?", (now,))
+    if action == "search":
+        if len(body) != FILTERS.size:
+            return 400, ""
+        filters = FILTERS.unpack(body)
+        results = []
+        for sid, info, tag in db.execute(
+                "SELECT m.id,m.info,a.tag FROM matches m JOIN sessions s ON s.digest=m.owner "
+                "JOIN accounts a ON a.id=s.account WHERE m.owner<>? AND s.expires>? "
+                "ORDER BY m.expires DESC,m.id", (owner, now)):
+            if accepts(info, filters):
+                results.append(sid + info + tag.encode("utf-16le").ljust(34, b"\0"))
+                if len(results) == 30:
+                    break
+        return 200, b"".join(results)
+    if action not in ("create", "update", "delete", "heartbeat"):
+        return 404, ""
+    if action != "create":
+        sid, body = body[:8], body[8:]
+        if not db.execute("SELECT 1 FROM matches WHERE id=? AND owner=?", (sid, owner)).fetchone():
+            return 404, ""
+        if action in ("delete", "heartbeat"):
+            if body:
+                return 400, ""
+            if action == "delete":
+                db.execute("DELETE FROM matches WHERE id=?", (sid,))
+            else:
+                db.execute("UPDATE matches SET expires=? WHERE id=?", (now + LEASE, sid))
+            return 200, b""
+    if len(body) != LISTING.size:
+        return 400, ""
+    values = LISTING.unpack(body)
+    if not 1 <= sum(values[:4]) <= 16 or max(values[4:-1]) > 65535:
+        return 400, ""
+    try:
+        label = values[-1].decode("utf-16le").rstrip("\0")
+    except UnicodeError:
+        return 400, ""
+    if len(label) > 32 or not label.isprintable() or not values[-1].endswith(b"\0\0"):
+        return 400, ""
+    if action == "create":
+        sid = b"\x80" + secrets.token_bytes(7)
+    db.execute("INSERT INTO matches VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET "
+               "id=excluded.id,info=excluded.info,expires=excluded.expires", (sid, owner, body, now + LEASE))
+    return 200, sid
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Do not log request bodies, headers or URLs.
@@ -88,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.connection.settimeout(5)
         size = self.headers.get("Content-Length", "")
-        if not re.fullmatch(r"[0-9]{1,3}", size) or not 1 <= int(size) <= 144:
+        if not re.fullmatch(r"[0-9]{1,3}", size) or not 1 <= int(size) <= 256:
             return self.reply(400)
         if not self.path.startswith("/v1/"):
             return self.reply(404)
@@ -107,9 +188,9 @@ class Handler(BaseHTTPRequestHandler):
             self.server.slots.release()
 
     def reply(self, status, text=""):
-        payload = text.encode("ascii")
+        payload = text if isinstance(text, bytes) else text.encode("ascii")
         self.send_response(status)
-        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Type", "application/octet-stream" if isinstance(text, bytes) else "text/plain")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()

@@ -279,6 +279,226 @@ constexpr uint32_t kLogonFailed = 0x80151000;
 constexpr uint32_t kConnected = 0x1510F0;
 }
 
+// Black Arrow's XOnline matchmaking tasks. Only the game thread touches
+// guest records. The HTTP workers receive value copies without guest pointers.
+namespace {
+namespace match {
+constexpr uint32_t failure = 0x80004005;
+constexpr unsigned maxResults = 30;
+#pragma pack(push, 1)
+struct Listing {
+    uint32_t slots[4];
+    uint32_t attributes[18];
+    char label[66];
+};
+struct Result {
+    uint64_t id;
+    Listing listing;
+    char tag[34];
+};
+#pragma pack(pop)
+static_assert(sizeof(Result) == 196);
+
+enum class Operation { Create, Update, Delete, Search };
+struct Task {
+    Operation op{};
+    std::future<live::MatchReply> request;
+    std::string reply;
+    uint32_t status = 0;
+    bool active = false;
+};
+Task tasks[4];
+uint32_t pool = 0;
+uint64_t hosted = 0;
+std::chrono::steady_clock::time_point nextBeat;
+constexpr unsigned stride = 16;
+constexpr unsigned table = sizeof(tasks) / sizeof(Task) * stride;
+constexpr unsigned record = 0x54;
+constexpr unsigned results = table + maxResults * 4;
+
+Task* Find(uint32_t handle) {
+    auto offset = handle - pool;
+    if (!pool || offset >= table || offset % stride) return nullptr;
+    auto& t = tasks[offset / stride];
+    return t.active ? &t : nullptr;
+}
+
+std::string Bytes(const void* p, size_t n) {
+    return {static_cast<const char*>(p), n};
+}
+
+uint32_t Start(uint8_t* base, uint32_t out, Operation op, std::wstring action, std::string payload) {
+    if (!out || live::Current().phase != live::Phase::SignedIn) return failure;
+    if (!pool) pool = mem::AllocSystem(results + record * maxResults);
+    if (!pool) return failure;
+    // The native search uses a single guest pointer table.
+    if (op == Operation::Search)
+        for (auto& t : tasks)
+            if (t.active && t.op == op) return failure;
+    for (auto& t : tasks) {
+        if (t.active) continue;
+        t = {};
+        t.active = true;
+        t.op = op;
+        t.request = live::MatchRequest(action, std::move(payload));
+        X86_MEM32(out) = pool + uint32_t(&t - tasks) * stride;
+        LOGR("Live match: %ls requested", action.c_str());
+        return 0;
+    }
+    return failure;
+}
+
+uint32_t Poll(Task& t) {
+    if (t.status) return t.status;
+    if (live::Current().phase != live::Phase::SignedIn) return failure;
+    if (t.request.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return 0;
+    auto response = t.request.get();
+    t.status = failure;
+    auto size = response.data.size();
+    if (response.status == 200) {
+        if (t.op == Operation::Search) {
+            if (size % sizeof(Result) == 0 && size <= maxResults * sizeof(Result)) t.status = 1;
+        } else if (t.op == Operation::Delete) {
+            if (!size) t.status = 1;
+        } else if (size == 8) {
+            std::memcpy(&hosted, response.data.data(), 8);
+            nextBeat = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+            t.status = 1;
+        }
+    }
+    if (t.status == 1) t.reply = std::move(response.data);
+    if (t.op == Operation::Search)
+        LOGR("Live match: search HTTP %u, %zu results", response.status, size / sizeof(Result));
+    else
+        LOGR("Live match: session HTTP %u", response.status);
+    return t.status;
+}
+
+void Heartbeat() {
+    if (!hosted || std::chrono::steady_clock::now() < nextBeat) return;
+    nextBeat = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+    live::MatchRequest(L"heartbeat", Bytes(&hosted, 8));
+}
+
+uint32_t Publish(uint8_t* base, uint32_t args, bool update) {
+    auto slots = args + (update ? 8 : 0);
+    auto attrs = X86_MEM32(slots + 20);
+    if (!attrs || X86_MEM32(slots + 16) != 18) return failure;
+    Listing listing{};
+    std::memcpy(listing.slots, base + slots, 16);
+    for (unsigned i = 0; i < 18; ++i) {
+        auto a = attrs + i * 16;
+        auto type = X86_MEM32(a) & 0xf00000;
+        auto value = X86_MEM32(a + 8);
+        if (!type) listing.attributes[i] = value;
+        else if (type == 0x200000 && value && X86_MEM32(a + 12) == 1)
+            listing.attributes[i] = base[value];
+        else if (i == 11 && value && type == 0x100000) {
+            for (unsigned j = 0; j < 64 && X86_MEM16(value + j); j += 2)
+                std::memcpy(listing.label + j, base + value + j, 2);
+        }
+    }
+    std::string data = update ? Bytes(base + args, 8) : "";
+    data += Bytes(&listing, sizeof listing);
+    return Start(base, X86_MEM32(slots + 28), update ? Operation::Update : Operation::Create,
+                 update ? L"update" : L"create", std::move(data));
+}
+
+// Procedure 3 returns a packed 192-byte block, including a two-byte
+// length before each single-byte binary field.
+void Parse(uint8_t* dest, const Result& r) {
+    std::memcpy(dest, r.tag, 34);
+    std::memcpy(dest + 34, r.listing.label, 66);
+    dest[32] = dest[33] = dest[98] = dest[99] = 0;
+    dest += 100;
+    for (int i : {1, 2, 5, 3, 4, 6, 7, 8, 9, 10, 13, 12, 15, 16}) {
+        uint64_t value = r.listing.attributes[i];
+        if (i == 3 || i == 4 || i == 12 || i == 16) {
+            *dest++ = 1;
+            *dest++ = 0;
+            *dest++ = uint8_t(value);
+        } else {
+            std::memcpy(dest, &value, 8);
+            dest += 8;
+        }
+    }
+}
+} // namespace match
+} // namespace
+
+#define MATCH_HOOK(address, words) \
+    X86_EXTERN_FUNC(__imp__sub_##address); \
+    X86_FUNC(sub_##address) { \
+        if (!logon.active || !logon.connected) return __imp__sub_##address(ctx, base); \
+        uint32_t args = ctx.esp + 4; \
+        ctx.esp += 4 + (words) * 4; \
+        ctx.eax = match::failure;
+
+MATCH_HOOK(004027BD, 8) // SessionCreate
+    ctx.eax = match::Publish(base, args, false);
+}
+MATCH_HOOK(004027CC, 10) // SessionUpdate
+    ctx.eax = match::Publish(base, args, true);
+}
+MATCH_HOOK(00402807, 4) // SessionDelete
+    match::hosted = 0;
+    ctx.eax = match::Start(base, X86_MEM32(args + 12), match::Operation::Delete,
+                           L"delete", match::Bytes(base + args, 8));
+}
+MATCH_HOOK(004027FC, 3) // SessionGetInfo
+    auto t = match::Find(X86_MEM32(args));
+    if (!t || t->reply.size() != 8 || !X86_MEM32(args + 4) || !X86_MEM32(args + 8)) return;
+    std::memcpy(base + X86_MEM32(args + 4), t->reply.data(), 8);
+    // No peer transport has been negotiated.
+    std::memset(base + X86_MEM32(args + 8), 0, 16);
+    ctx.eax = 0;
+}
+MATCH_HOOK(00402868, 3) // Search result buffer sizing
+    ctx.eax = X86_MEM32(args) * 512;
+}
+MATCH_HOOK(00402843, 7) // MatchSearch
+    if (X86_MEM32(args) != 3 || X86_MEM32(args + 8) != 9) return;
+    uint32_t filters[9];
+    auto p = X86_MEM32(args + 12);
+    for (auto& f : filters) {
+        f = X86_MEM32(p) == 0xf00000 ? UINT32_MAX : X86_MEM32(p + 8);
+        p += 16;
+    }
+    ctx.eax = match::Start(base, X86_MEM32(args + 24), match::Operation::Search,
+                           L"search", match::Bytes(filters, sizeof filters));
+}
+MATCH_HOOK(00402852, 3) // MatchSearchGetResults
+    auto t = match::Find(X86_MEM32(args));
+    if (!t || t->op != match::Operation::Search || t->status != 1) return;
+    auto count = uint32_t(t->reply.size() / sizeof(match::Result));
+    X86_MEM32(X86_MEM32(args + 4)) = match::pool + match::table;
+    X86_MEM32(X86_MEM32(args + 8)) = count;
+    for (uint32_t i = 0; i < count; ++i) {
+        auto ptr = match::pool + match::results + i * match::record;
+        X86_MEM32(match::pool + match::table + i * 4) = ptr;
+        std::memset(base + ptr, 0, match::record);
+        X86_MEM32(ptr) = match::record;
+        auto row = t->reply.data() + i * sizeof(match::Result);
+        std::memcpy(base + ptr + 4, row, 8);
+        std::memcpy(base + ptr + 0x40, row + 8, 16);
+    }
+    ctx.eax = 0;
+}
+MATCH_HOOK(0040285D, 4) // MatchSearchParse
+    auto offset = X86_MEM32(args) - match::pool - match::results;
+    if (offset % match::record || X86_MEM32(args + 4) != 16) return;
+    auto index = offset / match::record;
+    for (auto& t : match::tasks) {
+        if (!t.active || t.op != match::Operation::Search || index >= t.reply.size() / sizeof(match::Result)) continue;
+        match::Result row;
+        std::memcpy(&row, t.reply.data() + index * sizeof row, sizeof row);
+        match::Parse(base + X86_MEM32(args + 12), row);
+        ctx.eax = 0;
+        return;
+    }
+}
+#undef MATCH_HOOK
+
 // XOnlineGetUsers, sixteen 0x70-byte records and a separate count.
 X86_EXTERN_FUNC(__imp__sub_00402756);
 X86_FUNC(sub_00402756) {
@@ -333,6 +553,12 @@ X86_FUNC(sub_00402761) {
 // XOnlineTaskContinue
 X86_EXTERN_FUNC(__imp__sub_00402740);
 X86_FUNC(sub_00402740) {
+    if (auto task = match::Find(X86_MEM32(ctx.esp + 4))) {
+        auto status = match::Poll(*task);
+        ctx.eax = status == 1 ? 0x1500F0 : status;
+        ctx.esp += 8;
+        return;
+    }
     if (!logon.owns(X86_MEM32(ctx.esp + 4))) return __imp__sub_00402740(ctx, base);
     ctx.esp += 8;
     auto s = live::Current();
@@ -353,6 +579,7 @@ X86_FUNC(sub_00402740) {
         logon.connected = true;
         LOGR("Live: community account authenticated");
     }
+    match::Heartbeat();
     ctx.eax = kConnected;
 }
 
@@ -375,7 +602,15 @@ X86_FUNC(sub_0040277B) {
 // XOnlineTaskClose
 X86_EXTERN_FUNC(__imp__sub_0040274B);
 X86_FUNC(sub_0040274B) {
+    if (auto task = match::Find(X86_MEM32(ctx.esp + 4))) {
+        *task = {};
+        ctx.eax = 0;
+        ctx.esp += 8;
+        return;
+    }
     if (!logon.owns(X86_MEM32(ctx.esp + 4))) return __imp__sub_0040274B(ctx, base);
+    match::hosted = 0;
+    logon.connected = false;
     logon.active = false;
     auto state = live::Current();
     if (state.config == logon.account && (state.phase == live::Phase::Pending || state.phase == live::Phase::SignedIn))
@@ -416,4 +651,33 @@ X86_FUNC(sub_0040287E) {
     ctx.esp += 28;
     ctx.eax = slot < 4 && base[logon.users() + slot * 0x70 + 12] &&
               live::Current().phase == live::Phase::SignedIn ? 1 : kLogonFailed;
+}
+
+// Black Arrow requires a completed QoS array before it will display the
+// directory. Report availability only. No peer latency has been measured.
+namespace { uint32_t directoryQos = 0; }
+X86_EXTERN_FUNC(__imp__sub_0043106D);
+X86_FUNC(sub_0043106D) {
+    if (!logon.active || !logon.connected || (X86_MEM32(ctx.esp) != 0x19015C && X86_MEM32(ctx.esp) != 0x190226))
+        return __imp__sub_0043106D(ctx, base);
+    auto count = X86_MEM32(ctx.esp + 4);
+    auto out = X86_MEM32(ctx.esp + 48);
+    ctx.esp += 52;
+    ctx.eax = 10022;
+    if (!out || count > match::maxResults) return;
+    if (!directoryQos) directoryQos = mem::AllocSystem(8 + 24 * match::maxResults);
+    if (!directoryQos) return;
+    std::memset(base + directoryQos, 0, 8 + 24 * match::maxResults);
+    X86_MEM32(directoryQos) = count;
+    for (unsigned i = 0; i < count; ++i) base[directoryQos + 8 + 24 * i] = 3;
+    X86_MEM32(out) = directoryQos;
+    ctx.eax = 0;
+}
+
+X86_EXTERN_FUNC(__imp__sub_00431089);
+X86_FUNC(sub_00431089) {
+    if (!directoryQos || X86_MEM32(ctx.esp + 4) != directoryQos)
+        return __imp__sub_00431089(ctx, base);
+    ctx.esp += 8;
+    ctx.eax = 0;
 }

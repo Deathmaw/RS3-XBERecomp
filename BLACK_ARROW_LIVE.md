@@ -29,7 +29,19 @@ The default database is `server/blackarrow/accounts.sqlite3`. Keep it across upg
 
 POST `/v1/register` and `/v1/login` take the gamertag, a newline and the password. Successful responses contain the hexadecimal ID, session token and original gamertag separated by spaces. POST `/v1/refresh` and `/v1/logout` take the session token alone. Keep request and response bodies out of logs.
 
-Black Arrow enumerates the configured tag locally. The native logon task reports a connection only after server authentication. The startup service list and presence calls are handled locally. There is no friends service, matchmaking, voice, statistics or Internet gameplay yet. System Link keeps its separate LAN browser and transport.
+Black Arrow enumerates the configured tag locally. The native logon task reports a connection only after server authentication. The startup service list and presence calls are handled locally. The community directory supports lobby publication and search. Friends, voice, statistics and Internet gameplay remain unavailable. System Link keeps its separate LAN browser and transport.
+
+## Black Arrow match directory
+
+Start one server and sign in with two different accounts on clients using the same server. The default loopback address works for two processes on the same computer. Each client's game folder needs its own settings file for independent gamertags.
+
+1. On the host, open Multiplayer > Xbox Live > Create Match. Select the rules and map and wait for the lobby.
+2. On the other client, open Quick Match or accept the default Optimatch filters. Refresh to pick up changes.
+3. Exit the lobby on the host. Its listing should disappear after a refresh. The server expires listings after 90 seconds without a heartbeat.
+
+The endpoints under `/v1/matches/` take a 64-byte ASCII account session token followed by a binary payload. The host uses `create` with a listing, `update` with the eight-byte match ID followed by a listing, and `heartbeat` or `delete` with the ID. A session owns one listing. Rehosting replaces it. The service derives the host gamertag from the authenticated account.
+
+`search` uses the game's nine search parameters and returns up to 30 records. Each record contains the match ID, listing and a 34-byte UTF-16LE host name. See `server/blackarrow/accounts.py` for the field widths. Optional filter mappings are provisional. A listed lobby means the host has an active directory lease. The compatibility layer does not measure peer latency. The service distributes no peer addresses or transport keys, so joining a listed match and playing over the Internet are still pending.
 
 ## Verification
 

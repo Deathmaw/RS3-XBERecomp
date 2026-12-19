@@ -94,7 +94,7 @@ DWORD Post(const Config& c, const wchar_t* path, std::string& body, std::string&
     char buf[128];
     DWORD n = 0;
     for (;;) {
-        if (!WinHttpReadData(req.h, buf, sizeof buf, &n) || response.size() + n > sizeof buf) return 0;
+        if (!WinHttpReadData(req.h, buf, sizeof buf, &n) || response.size() + n > 8192) return 0;
         if (!n) return code;
         response.append(buf, n);
     }
@@ -161,6 +161,28 @@ void Authenticate(Config c, uint64_t generation, bool create, std::string passwo
     }
 }
 } // namespace
+
+std::future<MatchReply> MatchRequest(std::wstring action, std::string payload) {
+    auto& a = Store();
+    std::lock_guard lock(a.lock);
+    std::packaged_task<MatchReply()> request(
+        [config = a.state.config, generation = a.generation, token = a.session,
+         path = L"/v1/matches/" + action, payload = std::move(payload)] {
+            MatchReply result;
+            if (token.empty()) return result;
+            std::string body = token + payload;
+            result.status = Post(config, path.c_str(), body, result.data);
+            SecureZeroMemory(body.data(), body.size());
+            auto& account = Store();
+            std::lock_guard guard(account.lock);
+            if (account.generation != generation || account.state.phase != Phase::SignedIn)
+                return MatchReply{};
+            return result;
+        });
+    auto future = request.get_future();
+    std::thread(std::move(request)).detach();
+    return future;
+}
 
 bool Valid(const Config& c) {
     Endpoint ep;
