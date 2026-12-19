@@ -17,6 +17,9 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <bcrypt.h>
+#include "xdk/live_relay.h"
+#pragma comment(lib, "bcrypt.lib")
 
 #include <algorithm>
 #include <array>
@@ -125,7 +128,158 @@ bool Private(uint32_t a) {
            (b0 == 169 && b1 == 254);
 }
 
-// The Live service will have its own transport, independent of System Link.
+// Live uses virtual peers from the benchmarking range. These addresses never
+// reach Winsock. Each bound game socket registers itself with the relay so
+// that replies traverse the same NAT mapping. All state is under g_lock.
+namespace relay {
+constexpr size_t maxPayload = 4096, tagBytes = 16;
+#pragma pack(push, 1)
+struct Header {
+    uint64_t id;
+    uint8_t src, dst;
+    uint16_t port;
+    uint64_t seq;
+};
+#pragma pack(pop)
+static_assert(sizeof(Header) == 20);
+
+struct Route {
+    uint64_t id = 0, seq = 0, nextBeat = 0;
+    uint8_t index = 0, slot = 0;
+    sockaddr_in server{};
+    std::future<live::MatchReply> grant;
+    std::array<uint8_t, 32> key{};
+    std::vector<uint8_t> first;
+    uint64_t received[17][2]{};
+} route;
+uint64_t listings[31]{};
+
+bool Virtual(uint32_t ip) {
+    return (ntohl(ip) >> 16) == 0xc612;
+}
+uint32_t Address(unsigned index, unsigned slot) {
+    return htonl(0xc6120000u | index << 8 | slot);
+}
+
+void Reset() {
+    SecureZeroMemory(route.key.data(), route.key.size());
+    route = {};
+}
+void Begin(uint64_t id, unsigned index) {
+    Reset();
+    route.id = id;
+    route.index = uint8_t(index);
+    route.grant = live::MatchRequest(L"route", std::string(reinterpret_cast<char*>(&id), 8));
+}
+
+// The direction byte is included in the MAC but is not transmitted.
+bool Mac(uint8_t direction, const uint8_t* data, size_t size, uint8_t* out) {
+    static BCRYPT_ALG_HANDLE alg = [] {
+        BCRYPT_ALG_HANDLE h{};
+        BCryptOpenAlgorithmProvider(&h, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG);
+        return h;
+    }();
+    if (!alg || size > maxPayload + sizeof(Header)) return false;
+    uint8_t input[1 + sizeof(Header) + maxPayload];
+    input[0] = direction;
+    std::memcpy(input + 1, data, size);
+    return BCryptHash(alg, route.key.data(), 32, input, ULONG(size + 1), out, 32) >= 0;
+}
+
+int Forward(SOCKET socket, uint16_t port, uint8_t target, const uint8_t* data, int length) {
+    if ((port != 1000 && port != 1010) || unsigned(length) > maxPayload || !route.slot) {
+        WSASetLastError(WSAEINVAL);
+        return SOCKET_ERROR;
+    }
+    Header header{route.id, route.slot, target, port, ++route.seq};
+    uint8_t packet[sizeof(Header) + maxPayload + 32];
+    std::memcpy(packet, &header, sizeof header);
+    if (length) std::memcpy(packet + sizeof header, data, length);
+    auto size = sizeof header + length;
+    if (!Mac('C', packet, size, packet + size)) {
+        WSASetLastError(WSAEACCES);
+        return SOCKET_ERROR;
+    }
+    int n = ::sendto(socket, reinterpret_cast<const char*>(packet), int(size + tagBytes), 0,
+                     reinterpret_cast<const sockaddr*>(&route.server), sizeof(route.server));
+    return n < 0 ? SOCKET_ERROR : length;
+}
+
+void Tick() {
+    if (!route.id) return;
+    if (route.grant.valid()) {
+        if (route.grant.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        auto result = route.grant.get();
+        if (result.status != 200 || result.data.size() != 33 || !result.address ||
+            result.data[0] < 1 || result.data[0] > 16 || (result.data[0] == 1) != (route.index == 0)) {
+            LOGR("Live relay: route unavailable (HTTP %u)", result.status);
+            // Do not open another HTTP request on every game packet.
+            // The game closes this socket before the next join attempt.
+            route.first.clear();
+            return;
+        }
+        route.server.sin_family = AF_INET;
+        route.server.sin_addr.s_addr = result.address;
+        route.server.sin_port = htons(result.port);
+        route.slot = uint8_t(result.data[0]);
+        std::memcpy(route.key.data(), result.data.data() + 1, 32);
+        SecureZeroMemory(result.data.data(), result.data.size());
+        LOGR("Live relay: registered slot %u", unsigned(route.slot));
+    }
+    if (!route.slot || GetTickCount64() < route.nextBeat) return;
+    route.nextBeat = GetTickCount64() + 4000;
+    for (auto& [handle, socket] : g_sockets) {
+        auto port = ntohs(socket.port);
+        if (!socket.udp || (port != 1000 && port != 1010)) continue;
+        Forward(socket.s, port, 0, nullptr, 0);
+        if (port == 1000 && !route.first.empty()) {
+            Forward(socket.s, port, 1, route.first.data(), int(route.first.size()));
+            route.first.clear();
+        }
+    }
+}
+
+int SendTo(SOCKET socket, const uint8_t* data, int len, const sockaddr_in& dest) {
+    auto addr = ntohl(dest.sin_addr.s_addr);
+    auto index = uint8_t(addr >> 8), target = uint8_t(addr);
+    if (target == 1 && index && index <= 30 && listings[index] &&
+        (!route.id || route.id != listings[index])) Begin(listings[index], index);
+    if (route.id && route.index == index && target && target <= 16 && unsigned(len) <= maxPayload) {
+        if (route.slot) return Forward(socket, ntohs(dest.sin_port), target, data, len);
+        if (!route.grant.valid()) {
+            WSASetLastError(WSAEHOSTUNREACH);
+            return SOCKET_ERROR;
+        }
+        if (target == 1 && dest.sin_port == htons(1000) && route.first.empty())
+            route.first.assign(data, data + len);
+        return len;
+    }
+    WSASetLastError(WSAEACCES);
+    return SOCKET_ERROR;
+}
+
+int Decode(uint8_t* data, int length, sockaddr_in& src, uint16_t port) {
+    if (!route.slot || src.sin_addr.s_addr != route.server.sin_addr.s_addr ||
+        src.sin_port != route.server.sin_port || length < int(sizeof(Header) + tagBytes)) return -1;
+    Header h;
+    std::memcpy(&h, data, sizeof h);
+    if (h.id != route.id || h.dst != route.slot || h.src < 1 || h.src > 16 ||
+        h.port != port || (port != 1000 && port != 1010)) return -1;
+    auto size = length - tagBytes;
+    uint8_t mac[32];
+    if (!Mac('S', data, size, mac)) return -1;
+    unsigned diff = 0;
+    for (size_t i = 0; i < tagBytes; ++i) diff |= mac[i] ^ data[size + i];
+    auto& last = route.received[h.src][port == 1010];
+    if (diff || h.seq <= last) return -1;
+    last = h.seq;
+    src.sin_addr.s_addr = Address(route.index, h.src);
+    src.sin_port = htons(port);
+    std::memmove(data, data + sizeof h, size - sizeof h);
+    return int(size - sizeof h);
+}
+} // namespace relay
+
 bool LanOnly() { return app::kGame.title_id == 0x55530037; }
 
 uint64_t NatKey(uint32_t address, uint16_t port) { return uint64_t(address) << 16 | port; }
@@ -262,7 +416,19 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
     sockaddr_in src{};
     int sl = sizeof(src);
     int n = ::recvfrom(s, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0, reinterpret_cast<sockaddr*>(&src), &sl);
-    if (n >= 0 && LanOnly() && !Private(src.sin_addr.s_addr)) {
+    bool relayed = false;
+    if (n >= 0 && relay::route.id && g_sockets.contains(sock)) {
+        auto port = ntohs(g_sockets.at(sock).port);
+        if (port == 1000 || port == 1010) {
+            n = relay::Decode(buf.data(), n, src, port);
+            if (n < 0) {
+                err = WSAEWOULDBLOCK;
+                return -1;
+            }
+            relayed = true;
+        }
+    }
+    if (n >= 0 && !relayed && LanOnly() && !Private(src.sin_addr.s_addr)) {
         err = WSAEWOULDBLOCK;
         return -1;
     }
@@ -289,7 +455,7 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
         if (count <= 8 || count % 60 == 0)
             LOGR("xnet: discovery RX #%u from %s (%d bytes)", count, Addr(src).c_str(), n);
     }
-    if (peer != g_local && !Private(peer)) {
+    if (!relayed && peer != g_local && !Private(peer)) {
         if (g_remote.exchange(peer) != peer) LOGI("xnet: peer %s", Addr(src).c_str());
         auto it = g_sockets.find(sock);
         std::lock_guard<std::mutex> lock(g_nat_lock);
@@ -356,7 +522,13 @@ int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
 }
 
 int Send(uint32_t sock, SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
-    int n = SendOnce(s, data, len, to);
+    int n;
+    if (to && LanOnly() && relay::Virtual(to->sin_addr.s_addr)) {
+        std::lock_guard lock(g_lock);
+        n = relay::SendTo(s, data, len, *to);
+    } else {
+        n = SendOnce(s, data, len, to);
+    }
     int error = n < 0 ? WSAGetLastError() : 0;
     {
         std::lock_guard<std::mutex> lock(g_lock);
@@ -405,6 +577,7 @@ void Pump() {
         FD_ZERO(&set);
         {
             std::lock_guard<std::mutex> lock(g_lock);
+            relay::Tick();
             for (auto& p : g_pending) {
                 auto it = g_sockets.find(p.sock);
                 if (it != g_sockets.end() && set.fd_count < FD_SETSIZE) FD_SET(it->second.s, &set);
@@ -450,6 +623,22 @@ void Random(uint32_t va, uint32_t n) {
 }  // namespace
 
 namespace xnet {
+
+uint32_t LiveListing(uint64_t id, unsigned index) {
+    std::lock_guard lock(g_lock);
+    if (index >= 30) return 0;
+    relay::listings[index + 1] = id;
+    return relay::Address(index + 1, 1);
+}
+void HostLive(uint64_t id) {
+    std::lock_guard lock(g_lock);
+    relay::Begin(id, 0);
+}
+void StopLive() {
+    std::lock_guard lock(g_lock);
+    relay::Reset();
+    std::fill_n(relay::listings, 31, 0);
+}
 
 void ReportTraffic(double seconds, double fps) {
     std::lock_guard<std::mutex> lock(g_lock);
@@ -520,7 +709,7 @@ HLE_STDCALL(XNetGetTitleXnAddr, 1) {
 HLE_STDCALL(XNetXnAddrToInAddr, 3) {
     uint32_t ina = R32(a[0]);
     if (!ina) return WSAEINVAL;
-    if (LanOnly() && !Private(ina)) return WSAEACCES;
+    if (LanOnly() && !Private(ina) && !relay::Virtual(ina)) return WSAEACCES;
     if (!LanOnly() && ina != g_local && Private(ina) && !g_instance) {
         uint32_t join = JoinAddress(), remote = g_remote;
         if (join && !Private(join)) ina = join;
@@ -611,6 +800,10 @@ HLE_STDCALL(closesocket, 1) {
         else
             i++;
     }
+    if (it->second.port == htons(1000) && relay::route.index && relay::route.slot) {
+        constexpr uint8_t leave[] = {'l','e','a','v','e'};
+        relay::Forward(it->second.s, 1000, 0, leave, sizeof leave);
+    }
     if (::closesocket(it->second.s) == SOCKET_ERROR) {
         int error = WSAGetLastError();
         LOGR("xnet: close %X failed (%d)", a[0], error);
@@ -618,6 +811,7 @@ HLE_STDCALL(closesocket, 1) {
     }
     if (it->second.port)
         LOGR("xnet: closed %X port %u", a[0], unsigned(ntohs(it->second.port)));
+    if (it->second.port == htons(1000) && relay::route.index) relay::Reset();
     g_sockets.erase(it);
     return 0;
 }

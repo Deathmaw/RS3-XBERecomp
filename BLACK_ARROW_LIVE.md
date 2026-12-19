@@ -29,7 +29,7 @@ The default database is `server/blackarrow/accounts.sqlite3`. Keep it across upg
 
 POST `/v1/register` and `/v1/login` take the gamertag, a newline and the password. Successful responses contain the hexadecimal ID, session token and original gamertag separated by spaces. POST `/v1/refresh` and `/v1/logout` take the session token alone. Keep request and response bodies out of logs.
 
-Black Arrow enumerates the configured tag locally. The native logon task reports a connection only after server authentication. The startup service list and presence calls are handled locally. The community directory supports lobby publication and search. Friends, voice, statistics and Internet gameplay remain unavailable. System Link keeps its separate LAN browser and transport.
+Black Arrow enumerates the configured tag locally. The native logon task reports a connection only after server authentication. The startup service list and presence calls are handled locally. The community service handles lobby publication, search and gameplay relay. Friends, voice and statistics remain unavailable. System Link keeps its separate LAN browser and transport.
 
 ## Black Arrow match directory
 
@@ -37,11 +37,20 @@ Start one server and sign in with two different accounts on clients using the sa
 
 1. On the host, open Multiplayer > Xbox Live > Create Match. Select the rules and map and wait for the lobby.
 2. On the other client, open Quick Match or accept the default Optimatch filters. Refresh to pick up changes.
-3. Exit the lobby on the host. Its listing should disappear after a refresh. The server expires listings after 90 seconds without a heartbeat.
+3. Select the match and confirm the join prompts. Once both players appear in the lobby, both press X to ready up. The host runs the game simulation. The Python service forwards packets.
+4. Exit the lobby on the host. Its listing should disappear after a refresh. The server expires listings after 90 seconds without a heartbeat.
 
 The endpoints under `/v1/matches/` take a 64-byte ASCII account session token followed by a binary payload. The host uses `create` with a listing, `update` with the eight-byte match ID followed by a listing, and `heartbeat` or `delete` with the ID. A session owns one listing. Rehosting replaces it. The service derives the host gamertag from the authenticated account.
 
-`search` uses the game's nine search parameters and returns up to 30 records. Each record contains the match ID, listing and a 34-byte UTF-16LE host name. See `server/blackarrow/accounts.py` for the field widths. Optional filter mappings are provisional. A listed lobby means the host has an active directory lease. The compatibility layer does not measure peer latency. The service distributes no peer addresses or transport keys, so joining a listed match and playing over the Internet are still pending.
+`search` uses the game's nine search parameters and returns up to 30 records. Each record contains the match ID, listing and a 34-byte UTF-16LE host name. See `server/blackarrow/accounts.py` for the field widths. Optional filter mappings are provisional. A listed lobby means the host has an active directory lease. The compatibility layer does not measure peer latency. The directory returns no peer IP addresses.
+
+## Gameplay relay
+
+Local testing uses TCP and UDP on 127.0.0.1 port 30741. Start the updated service before either game. The default configuration only serves clients on this computer. For the two-window development build, start the account service and both Black Arrow launchers, then configure a different account in each F10 menu. The numbered launchers bind each game to a distinct loopback address. For a remote relay, run the regular game executable without an instance argument on each PC. The second local client has a separate settings file under `SecondClient/BlackArrow`.
+
+For a remote test, the clients need a trusted HTTPS account server with an IPv4 address. The relay must be reachable over UDP on the same IPv4 address and external port as the HTTPS endpoint. For example, with an HTTPS reverse proxy on 443 forwarding to the loopback HTTP service on 30741, forward UDP 443 to a UDP listener on 30741 on that same server. Set `--udp-bind` to the relay interface IPv4 address and optionally `--udp-port` to change the internal UDP port. An HTTP-only proxy does not forward game traffic. Keep this experimental service on a trusted test network. Cross-network operation has not been verified.
+
+After publication or the first join packet, `POST /v1/matches/route` takes the session token and eight-byte listing ID. It returns a one-byte slot and a fresh 32-byte relay key. Only the host can use slot 1. Clients register outbound UDP mappings for game ports 1000 and 1010. The relay accepts authenticated traffic between the host and members of the same match. It checks direction and sequence numbers and signs each forwarded datagram with the recipient's key. Game payloads are **not encrypted**. Restarting the service clears live routes. Rehost after a restart.
 
 ## Verification
 

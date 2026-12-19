@@ -19,6 +19,8 @@ struct State {
 };
 struct MatchReply {
     unsigned status = 0;
+    uint32_t address = 0; // network-order IPv4 of the account server
+    uint16_t port = 0;
     std::string data;
 };
 std::future<MatchReply> MatchRequest(std::wstring action, std::string payload);

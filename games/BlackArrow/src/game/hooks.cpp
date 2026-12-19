@@ -21,6 +21,7 @@
 #include "kernel/memory.h"
 #include "core/log.h"
 #include "xdk/hle.h"
+#include "xdk/live_relay.h"
 
 // FIX (2026-12-11, first boot): D3DDevice_SetDepthClipPlanes (Near, Far, Flags; stdcall, ret 0xC) at 0x45E020, not
 // named by the symbol scan, so the original ran: it writes NV097_SET_CLIP_MIN / MAX into the push buffer through the
@@ -219,7 +220,7 @@ X86_FUNC(sub_000161D0) {
 X86_EXTERN_FUNC(__imp__sub_0043105E);
 X86_FUNC(sub_0043105E) {
     const uint32_t caller = X86_MEM32(ctx.esp);
-    if (app::kGame.network_link && (caller == 0x24BD32 || caller == 0x24B4AA)) {
+    if ((app::kGame.network_link || blackarrow::LiveEnabled()) && (caller == 0x24BD32 || caller == 0x24B4AA)) {
         LOGR("System Link: %s", caller == 0x24BD32 ? "hosting without Xbox QoS probes" : "releasing listener");
         ctx.eax = 0;
         ctx.esp += 24;  // return address and five arguments
@@ -233,7 +234,7 @@ X86_FUNC(sub_0043105E) {
 // LOST (3). A mapped peer is ready for UDP. Unreal still handles handshake timeouts.
 X86_EXTERN_FUNC(__imp__sub_0043125F);
 X86_FUNC(sub_0043125F) {
-    if (app::kGame.network_link && X86_MEM32(ctx.esp) == 0x24B44C && X86_MEM32(ctx.esp + 4)) {
+    if ((app::kGame.network_link || blackarrow::LiveEnabled()) && X86_MEM32(ctx.esp) == 0x24B44C && X86_MEM32(ctx.esp + 4)) {
         ctx.eax = 2;  // XNET_CONNECT_STATUS_CONNECTED
         ctx.esp += 8;
         return;
@@ -362,6 +363,7 @@ uint32_t Poll(Task& t) {
             if (!size) t.status = 1;
         } else if (size == 8) {
             std::memcpy(&hosted, response.data.data(), 8);
+            if (t.op == Operation::Create) xnet::HostLive(hosted);
             nextBeat = std::chrono::steady_clock::now() + std::chrono::seconds(25);
             t.status = 1;
         }
@@ -441,6 +443,7 @@ MATCH_HOOK(004027CC, 10) // SessionUpdate
     ctx.eax = match::Publish(base, args, true);
 }
 MATCH_HOOK(00402807, 4) // SessionDelete
+    xnet::StopLive();
     match::hosted = 0;
     ctx.eax = match::Start(base, X86_MEM32(args + 12), match::Operation::Delete,
                            L"delete", match::Bytes(base + args, 8));
@@ -449,7 +452,7 @@ MATCH_HOOK(004027FC, 3) // SessionGetInfo
     auto t = match::Find(X86_MEM32(args));
     if (!t || t->reply.size() != 8 || !X86_MEM32(args + 4) || !X86_MEM32(args + 8)) return;
     std::memcpy(base + X86_MEM32(args + 4), t->reply.data(), 8);
-    // No peer transport has been negotiated.
+    // Relay credentials remain outside guest memory.
     std::memset(base + X86_MEM32(args + 8), 0, 16);
     ctx.eax = 0;
 }
@@ -480,6 +483,9 @@ MATCH_HOOK(00402852, 3) // MatchSearchGetResults
         X86_MEM32(ptr) = match::record;
         auto row = t->reply.data() + i * sizeof(match::Result);
         std::memcpy(base + ptr + 4, row, 8);
+        uint64_t sid;
+        std::memcpy(&sid, row, sizeof sid);
+        X86_MEM32(ptr + 0x0C) = xnet::LiveListing(sid, i);
         std::memcpy(base + ptr + 0x40, row + 8, 16);
     }
     ctx.eax = 0;
@@ -609,6 +615,7 @@ X86_FUNC(sub_0040274B) {
         return;
     }
     if (!logon.owns(X86_MEM32(ctx.esp + 4))) return __imp__sub_0040274B(ctx, base);
+    xnet::StopLive();
     match::hosted = 0;
     logon.connected = false;
     logon.active = false;
@@ -658,7 +665,11 @@ X86_FUNC(sub_0040287E) {
 namespace { uint32_t directoryQos = 0; }
 X86_EXTERN_FUNC(__imp__sub_0043106D);
 X86_FUNC(sub_0043106D) {
-    if (!logon.active || !logon.connected || (X86_MEM32(ctx.esp) != 0x19015C && X86_MEM32(ctx.esp) != 0x190226))
+    // The third lookup runs after joining. A missing completion leaves the
+    // match manager in its error state and prevents searches after leaving.
+    const auto caller = X86_MEM32(ctx.esp);
+    if (!logon.active || !logon.connected ||
+        (caller != 0x19015C && caller != 0x190226 && caller != 0x19255B))
         return __imp__sub_0043106D(ctx, base);
     auto count = X86_MEM32(ctx.esp + 4);
     auto out = X86_MEM32(ctx.esp + 48);

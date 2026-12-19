@@ -1,5 +1,6 @@
 """RS3 community accounts. Run behind a TLS proxy for non-local clients."""
 import argparse
+from relay import Relay
 import hashlib
 import hmac
 import re
@@ -180,7 +181,10 @@ class Handler(BaseHTTPRequestHandler):
             if len(data) != int(size):
                 return self.reply(400)
             try:
-                status, body = self.server.accounts.request(self.path[4:], data)
+                if self.path == "/v1/matches/route" and hasattr(self.server, "relay"):
+                    status, body = self.server.relay.grant(data)
+                else:
+                    status, body = self.server.accounts.request(self.path[4:], data)
             except sqlite3.Error:
                 return self.reply(503)
             self.reply(status, body)
@@ -209,8 +213,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=Path(__file__).with_name("accounts.sqlite3"))
     parser.add_argument("--port", type=int, default=30741)
+    parser.add_argument("--udp-bind", default="127.0.0.1")
+    parser.add_argument("--udp-port", type=int, help="UDP port, defaults to HTTP port")
     args = parser.parse_args()
-    with server(args.db, args.port) as http:
+    with server(args.db, args.port) as http, Relay(args.db, (args.udp_bind, args.udp_port or http.server_port)) as relay:
+        # Live relay grants are process-local. A restart invalidates old rooms.
+        with closing(sqlite3.connect(args.db)) as db, db:
+            db.execute("DELETE FROM matches")
+        http.relay = relay
         print(f"RS3 community accounts listening on http://127.0.0.1:{http.server_port}", flush=True)
         try:
             http.serve_forever()

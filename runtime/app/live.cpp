@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <winsock2.h>
 #include <windows.h>
 #include <wincred.h>
 #include <winhttp.h>
@@ -76,7 +77,7 @@ struct Handle {
     HINTERNET h;
     ~Handle() { if (h) WinHttpCloseHandle(h); }
 };
-DWORD Post(const Config& c, const wchar_t* path, std::string& body, std::string& response) {
+DWORD Post(const Config& c, const wchar_t* path, std::string& body, std::string& response, MatchReply* endpoint = nullptr) {
     Endpoint ep;
     if (!Parse(c.server, ep)) return 0;
     Handle session{WinHttpOpen(L"RS3Community/1", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0)};
@@ -88,6 +89,17 @@ DWORD Post(const Config& c, const wchar_t* path, std::string& body, std::string&
     if (!req.h || !WinHttpSetOption(req.h, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof disable) ||
         !WinHttpSendRequest(req.h, nullptr, 0, body.data(), DWORD(body.size()), DWORD(body.size()), 0) ||
         !WinHttpReceiveResponse(req.h, nullptr)) return 0;
+    if (endpoint) {
+        WINHTTP_CONNECTION_INFO info{};
+        info.cbSize = sizeof info;
+        DWORD length = sizeof info;
+        if (WinHttpQueryOption(req.h, WINHTTP_OPTION_CONNECTION_INFO, &info, &length) &&
+            info.RemoteAddress.ss_family == AF_INET) {
+            auto& address = reinterpret_cast<const sockaddr_in&>(info.RemoteAddress);
+            endpoint->address = address.sin_addr.s_addr;
+            endpoint->port = ep.port;
+        }
+    }
     DWORD code = 0, size = sizeof code;
     if (!WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &size, nullptr))
         return 0;
@@ -171,7 +183,7 @@ std::future<MatchReply> MatchRequest(std::wstring action, std::string payload) {
             MatchReply result;
             if (token.empty()) return result;
             std::string body = token + payload;
-            result.status = Post(config, path.c_str(), body, result.data);
+            result.status = Post(config, path.c_str(), body, result.data, &result);
             SecureZeroMemory(body.data(), body.size());
             auto& account = Store();
             std::lock_guard guard(account.lock);

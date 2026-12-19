@@ -1,6 +1,10 @@
 #include <cassert>
 #include "xdk/xnet.cpp"
 
+// This test is LAN only. Any attempt to contact the account service is a bug.
+std::future<live::MatchReply> live::MatchRequest(std::wstring, std::string) {
+    std::abort();
+}
 int instance = 0;
 int app::Instance() { return instance; }
 app::Settings& app::Get() { static Settings settings; return settings; }
