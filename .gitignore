@@ -28,3 +28,7 @@ logs/
 CrashDumps/
 /games/*/dist/
 /games/*/release/
+
+# Local community account storage and Python caches
+*.sqlite3*
+__pycache__/

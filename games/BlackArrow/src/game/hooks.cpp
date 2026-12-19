@@ -18,6 +18,7 @@
 
 #include "app/app.h"
 #include "live.h"
+#include "kernel/memory.h"
 #include "core/log.h"
 #include "xdk/hle.h"
 
@@ -107,7 +108,7 @@ X86_FUNC(sub_004468A0) {
 // way a console with no Live goes. Its other caller (0x197C10) gets the real answer.
 X86_EXTERN_FUNC(__imp__sub_0017E215);
 X86_FUNC(sub_0017E215) {
-    if (!blackarrow::LivePreview() && X86_MEM32(ctx.esp) == 0x3C7C43) {
+    if (!blackarrow::LiveEnabled() && X86_MEM32(ctx.esp) == 0x3C7C43) {
         static std::atomic<int> n{0};
         if (n++ < 3) LOGR("rs3ba: Xbox Live sign-in screen skipped");
         ctx.eax = 2;
@@ -256,30 +257,163 @@ X86_FUNC(sub_001B3800) {
     __imp__sub_001B3800(ctx, base);
 }
 
-// Black Arrow's account enumeration at 0x1984AC supplies space for sixteen
-// 0x70-byte records and a separate count. This entry is local to the preview.
+namespace {
+// The game polls a single logon task on the game thread. Only the guest
+// address is passed to the title. Other online tasks still use the SDK.
+struct Logon {
+    uint32_t handle = 0;
+    bool active = false;
+    bool connected = false;
+    live::Config account;
+    uint32_t selected_user = 0;
+    uint32_t users() const { return handle + 0x20; }
+    bool owns(uint32_t task) const { return active && task == handle; }
+} logon;
+
+void SetUser(uint8_t* record, const live::State& s) {
+    uint64_t id = s.id ? s.id : 1; // temporary selection until the server replies
+    std::memcpy(record, &id, sizeof id);
+    std::memcpy(record + 0x0C, s.config.gamertag.c_str(), s.config.gamertag.size() + 1);
+}
+constexpr uint32_t kLogonFailed = 0x80151000;
+constexpr uint32_t kConnected = 0x1510F0;
+}
+
+// XOnlineGetUsers, sixteen 0x70-byte records and a separate count.
 X86_EXTERN_FUNC(__imp__sub_00402756);
 X86_FUNC(sub_00402756) {
-    if (!blackarrow::LivePreview() || X86_MEM32(ctx.esp) != 0x1984B1)
+    auto s = live::Current();
+    if (!s.config.enabled || X86_MEM32(ctx.esp) != 0x1984B1)
         return __imp__sub_00402756(ctx, base);
     uint32_t users = X86_MEM32(ctx.esp + 4), count = X86_MEM32(ctx.esp + 8);
     ctx.esp += 12;
     ctx.eax = 0x80004003;
     if (!users || !count) return;
     std::memset(base + users, 0, 0x700);
-    X86_MEM32(users) = 1;
-    constexpr char tag[] = "LocalPlayer";
-    std::memcpy(base + users + 0x0C, tag, sizeof tag);
-    X86_MEM32(count) = 1;
+    X86_MEM32(count) = live::Valid(s.config) ? 1 : 0;
+    if (X86_MEM32(count)) SetUser(base + users, s);
     ctx.eax = 0;
-    LOGR("Live preview: one local account");
 }
 
-// Selecting an account reaches the native asynchronous logon request. Keep
-// the original result until a private service can actually complete the task.
+// XOnlineLogon
 X86_EXTERN_FUNC(__imp__sub_00402761);
 X86_FUNC(sub_00402761) {
-    bool preview = blackarrow::LivePreview() && X86_MEM32(ctx.esp) == 0x1987B2;
-    __imp__sub_00402761(ctx, base);
-    if (preview) LOGR("Live preview: XOnlineLogon returned %08X", ctx.eax);
+    auto s = live::Current();
+    if (!s.config.enabled || X86_MEM32(ctx.esp) != 0x1987B2)
+        return __imp__sub_00402761(ctx, base);
+    uint32_t users = X86_MEM32(ctx.esp + 4), out = X86_MEM32(ctx.esp + 20);
+    ctx.esp += 24;
+    ctx.eax = kLogonFailed;
+    if (!users || !out || !live::Valid(s.config)) return;
+    if (!logon.handle) logon.handle = mem::AllocSystem(0x20 + 4 * 0x70);
+    if (!logon.handle) return;
+    bool selected = false;
+    std::memset(base + logon.users(), 0, 4 * 0x70);
+    for (unsigned i = 0; i < 4; ++i) {
+        auto offset = i * 0x70;
+        if (std::memcmp(base + users + offset + 12, s.config.gamertag.c_str(), s.config.gamertag.size() + 1)) continue;
+        SetUser(base + logon.users() + offset, s);
+        logon.selected_user = users + offset;
+        selected = true;
+        break;
+    }
+    if (!selected) {
+        LOGR("Live: selected account changed, reopen sign-in");
+        return;
+    }
+    logon.account = s.config;
+    logon.active = true;
+    logon.connected = false;
+    X86_MEM32(out) = logon.handle;
+    live::SignIn(false);
+    LOGR("Live: logon requested");
+    ctx.eax = 0;
+}
+
+// XOnlineTaskContinue
+X86_EXTERN_FUNC(__imp__sub_00402740);
+X86_FUNC(sub_00402740) {
+    if (!logon.owns(X86_MEM32(ctx.esp + 4))) return __imp__sub_00402740(ctx, base);
+    ctx.esp += 8;
+    auto s = live::Current();
+    ctx.eax = kLogonFailed;
+    if (s.config != logon.account) return;
+    if (s.phase == live::Phase::Pending) ctx.eax = 0;
+    if (s.phase != live::Phase::SignedIn) {
+        if (s.phase == live::Phase::Failed) LOGR("Live: %s", s.status.c_str());
+        return;
+    }
+    if (!logon.connected) {
+        for (unsigned i = 0; i < 4; ++i) {
+            auto user = logon.users() + i * 0x70;
+            if (base[user + 12]) SetUser(base + user, s);
+        }
+        // Keep the title's selected account (used for profile lookup) in sync.
+        SetUser(base + logon.selected_user, s);
+        logon.connected = true;
+        LOGR("Live: community account authenticated");
+    }
+    ctx.eax = kConnected;
+}
+
+// XOnlineLogonTaskGetResults
+X86_EXTERN_FUNC(__imp__sub_00402770);
+X86_FUNC(sub_00402770) {
+    if (!logon.owns(X86_MEM32(ctx.esp + 4))) return __imp__sub_00402770(ctx, base);
+    ctx.esp += 8;
+    ctx.eax = logon.connected ? 0 : kLogonFailed;
+}
+
+// XOnlineGetLogonUsers
+X86_EXTERN_FUNC(__imp__sub_0040277B);
+X86_FUNC(sub_0040277B) {
+    if (!logon.active || !logon.connected) return __imp__sub_0040277B(ctx, base);
+    ctx.esp += 4;
+    ctx.eax = logon.users();
+}
+
+// XOnlineTaskClose
+X86_EXTERN_FUNC(__imp__sub_0040274B);
+X86_FUNC(sub_0040274B) {
+    if (!logon.owns(X86_MEM32(ctx.esp + 4))) return __imp__sub_0040274B(ctx, base);
+    logon.active = false;
+    auto state = live::Current();
+    if (state.config == logon.account && (state.phase == live::Phase::Pending || state.phase == live::Phase::SignedIn))
+        live::SignOut();
+    LOGR("Live: logon task closed");
+    ctx.esp += 8;
+    ctx.eax = 0;
+}
+
+// The title enumerates ten service identifiers during sign-in. They are
+// handled locally by the compatibility layer. Leave network endpoints unset
+// so the SDK never connects to legacy services.
+X86_EXTERN_FUNC(__imp__sub_00402786);
+X86_FUNC(sub_00402786) {
+    if (!logon.active || !logon.connected || X86_MEM32(ctx.esp) != 0x198CB5)
+        return __imp__sub_00402786(ctx, base);
+    auto service = X86_MEM32(ctx.esp + 4);
+    auto info = X86_MEM32(ctx.esp + 8);
+    ctx.esp += 12;
+    ctx.eax = kLogonFailed;
+    if (!info || live::Current().phase != live::Phase::SignedIn) return;
+    for (unsigned i = 0; i < 10; ++i) {
+        if (service != X86_MEM32(0x589738 + i * 4)) continue;
+        std::memset(base + info, 0, 12);
+        X86_MEM32(info) = service;
+        ctx.eax = 0;
+        return;
+    }
+}
+
+// XOnlineNotificationSetState carries six stack words including a 64-bit
+// session ID. Keep presence local until a friends service is available.
+X86_EXTERN_FUNC(__imp__sub_0040287E);
+X86_FUNC(sub_0040287E) {
+    if (!logon.active || !logon.connected || X86_MEM32(ctx.esp) != 0x198ABF)
+        return __imp__sub_0040287E(ctx, base);
+    auto slot = X86_MEM32(ctx.esp + 4);
+    ctx.esp += 28;
+    ctx.eax = slot < 4 && base[logon.users() + slot * 0x70 + 12] &&
+              live::Current().phase == live::Phase::SignedIn ? 1 : kLogonFailed;
 }

@@ -407,12 +407,12 @@ bool MenusFile(const char* path, std::vector<uint8_t>& data) {
     if (!EndsWith(path, "xboxdynamic.umd")) return false;
     int n = 0;
     ReplaceValue(data, "L_PressStart", StartToEnter, n);
-    if (!blackarrow::LivePreview()) ReplaceValue(data, "MainOffline_X", SignInToQuit, n);
-    LOGR("menus: %s, %d texts changed (PRESS ENTER, X %s)", path, n, blackarrow::LivePreview() ? "Sign In" : "Quit");
+    if (!blackarrow::LiveEnabled()) ReplaceValue(data, "MainOffline_X", SignInToQuit, n);
+    LOGR("menus: %s, %d texts changed (PRESS ENTER, X %s)", path, n, blackarrow::LiveEnabled() ? "Sign In" : "Quit");
     return n > 0;
 }
 
-// The main menu's X (Xbox Live's sign in: no network play here) quits the game as the overlay's Quit Game does
+// The main menu's X (when community sign-in is disabled) quits the game as the overlay's Quit Game does
 // (user, 2026-12-14). movement.cpp's pad hook, every port
 namespace {
 std::atomic<bool> g_main_page{false};
@@ -421,7 +421,7 @@ std::atomic<bool> g_main_page{false};
 void MainMenuQuitPad(int port, input::Pad& p) {
     static bool held[4] = {};
     bool& was = held[port & 3];
-    if (blackarrow::LivePreview() || !g_main_page || app::MenuOpen()) {
+    if (blackarrow::LiveEnabled() || !g_main_page || app::MenuOpen()) {
         was = p.analog[2] > 30;
         return;
     }
@@ -462,7 +462,7 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     }
     std::vector<Item> items = Items(base, page);
     std::vector<Row> rows = ListRows(base, page);
-    // Grey Xbox Live outside the sign-in preview. With no cable the game also greys System Link (0x1F288E: clears bit
+    // Grey Xbox Live when disabled. With no cable the game also greys System Link (0x1F288E: clears bit
     // 0x02 of the state, tells its owner [[button + 0x28]] + 0x20); Xbox Live is greyed the same way here. A greyed one
     // with the focus hands it to Split Screen through the game's own focus call (0x376E60: edi the page, esi the button)
     if (std::strcmp(Name(base, page, 8), "P_Multiplayer") == 0) {
@@ -473,7 +473,7 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
             uint32_t b = it.button;
             const char* name = Name(base, b, 4);
             if (!(X86_MEM8(b + kState) & kEnabled)) continue;
-            if ((blackarrow::LivePreview() || std::strcmp(name, "B_Live") != 0) &&
+            if ((blackarrow::LiveEnabled() || std::strcmp(name, "B_Live") != 0) &&
                 (app::kGame.network_link || std::strcmp(name, "B_SystemLink") != 0)) continue;
             X86Context saved = ctx;
             if (X86_MEM32(page + kPageFocus) == b && split) {

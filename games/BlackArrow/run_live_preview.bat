@@ -8,5 +8,4 @@ if not exist "%DIR%BlackArrow.exe" (
 )
 rem Show a connected cable and both independent menu choices.
 set "RS3_SYSTEM_LINK=1"
-set "RS3_LIVE_PREVIEW=1"
 start "" /d "%DIR%." "%DIR%BlackArrow.exe"

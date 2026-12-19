@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/input.h"
+#include "app/live.h"
 
 // the host side: window, settings
 namespace app {
@@ -96,6 +97,7 @@ struct Settings {
     bool flicker_log = false;        // 3D pieces missing for a few frames logged (gpu/d3d12.cpp flicker)
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
     uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
+    live::Config live_account;
     std::string join_ip;                   // co-op: a host past the LAN the system link search also asks
     bool operator==(const Settings&) const = default;
 };

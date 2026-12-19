@@ -487,7 +487,10 @@ HLE_STDCALL(WSAStartup, 2) {
     }
     return 0;
 }
-HLE_STDCALL(XNetGetEthernetLinkStatus, 0) { return app::kGame.network_link ? kLinkUp : 0; }  // GameInfo::network_link
+HLE_STDCALL(XNetGetEthernetLinkStatus, 0) {
+    bool live_enabled = app::kGame.title_id == 0x55530037 && app::Get().live_account.enabled;
+    return app::kGame.network_link || live_enabled ? kLinkUp : 0;
+}
 HLE_STDCALL(XOnlineStartup, 1) { return 0; }
 HLE_STDCALL(XOnlineCleanup, 0) { return 0; }
 HLE_STDCALL(WSAGetLastError, 0) { return t_error; }

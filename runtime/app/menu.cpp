@@ -1,4 +1,4 @@
-// The F10 settings overlay: a panel with three tabs (Recomp Settings, Mouse and Keyboard, Controller), each a list of
+// The F10 settings overlay: a panel with four tabs, each a list of
 // rows that step through their values with the arrows, and key rows with two keys apiece. Changes are made to a copy
 // and take hold with Apply; Back, Escape or F10 close it without them. Defaults resets the tab shown.
 #ifndef WIN32_LEAN_AND_MEAN
@@ -33,7 +33,7 @@ namespace {
 
 std::atomic<bool> g_open{false};
 Settings g_draft;          // what the overlay shows and changes; Apply makes it the settings
-int g_tab = 0;             // 0 Recomp Settings, 1 Mouse and Keyboard, 2 Controller
+int g_tab = 0;             // 0 Recomp Settings, 1 Mouse and Keyboard, 2 Controller, 3 Xbox Live
 int g_bind_row = -1;       // the key row and slot waiting for a key
 int g_bind_slot = 0;
 bool g_quit_armed = false;  // Quit Game clicked once: the next click on it closes the game
@@ -611,7 +611,13 @@ void DrawController() {
 }
 
 // the tab's settings back to their defaults, in the copy
+char g_password[129]{};
 void ResetTab() {
+    if (g_tab == 3) {
+        g_draft.live_account = Defaults().live_account;
+        SecureZeroMemory(g_password, sizeof g_password);
+        return;
+    }
     Settings& s = g_draft;
     const Settings& d = Defaults();
     if (g_tab == 0) {
@@ -668,13 +674,66 @@ void Apply() {
     Settings& s = Get();
     bool display = s.display_mode != g_draft.display_mode || s.width != g_draft.width || s.height != g_draft.height;
     s = g_draft;
+    live::Configure(s.live_account);
     audio::SetOutputMode(s.audio_output);
     ApplyKeys();
     Save();
     if (display) ApplyDisplay();
 }
 
+void DrawLive() {
+    auto& c = g_draft.live_account;
+    Toggle("Enable community Xbox Live", c.enabled, "Use the original Black Arrow sign-in screen. Restart to refresh menu labels.");
+    ImGui::TextWrapped("Shared across both games. In-game sign-in currently supports Black Arrow.");
+    ImGui::TextWrapped("Restart Black Arrow after first enabling Live to refresh menu labels.");
+    char server[193], tag[16];
+    std::snprintf(server, sizeof server, "%s", c.server.c_str());
+    std::snprintf(tag, sizeof tag, "%s", c.gamertag.c_str());
+    ImGui::TextUnformatted("Account server (HTTPS or local test server)");
+    if (ImGui::InputText("##server", server, sizeof server)) {
+        c.server = server;
+        SecureZeroMemory(g_password, sizeof g_password);
+    }
+    ImGui::TextWrapped("Gamertag (3-15 letters, numbers or underscores, start with a letter)");
+    if (ImGui::InputText("##tag", tag, sizeof tag)) c.gamertag = tag;
+    ImGui::TextWrapped("Community password (10-128 bytes). Never use your Microsoft password.");
+    ImGui::InputText("##password", g_password, sizeof g_password,
+                     ImGuiInputTextFlags_Password | ImGuiInputTextFlags_NoUndoRedo);
+    ImGui::TextWrapped("Sign-in enables Live and saves the password in Windows Credential Manager. Leave blank to reuse it.");
+    auto state = live::Current();
+    bool same = state.config == c;
+    ImGui::BeginDisabled(same && (state.phase == live::Phase::Pending || state.phase == live::Phase::SignedIn));
+    bool create = ImGui::Button("Create account");
+    ImGui::SameLine(0, 12);
+    bool login = ImGui::Button("Sign in");
+    ImGui::EndDisabled();
+    if (create || login) {
+        c.enabled = true;
+        if (live::Valid(c)) {
+            Get().live_account = c;
+            Save();
+            live::Configure(c);
+            live::SignIn(create, g_password);
+        }
+        SecureZeroMemory(g_password, sizeof g_password);
+    }
+    ImGui::BeginDisabled(!same);
+    if (ImGui::Button("Sign out")) {
+        live::SignOut();
+        SecureZeroMemory(g_password, sizeof g_password);
+    }
+    ImGui::SameLine(0, 12);
+    if (ImGui::Button("Forget password")) {
+        live::SignOut(true);
+        SecureZeroMemory(g_password, sizeof g_password);
+    }
+    ImGui::EndDisabled();
+    if (!live::Valid(c)) ImGui::TextWrapped("Enter a valid server and gamertag.");
+    else if (same) ImGui::TextWrapped("%s", state.status.c_str());
+}
+
 void Close() {
+    SecureZeroMemory(g_password, sizeof g_password);
     input::CancelKeyCapture();
     g_bind_row = -1;
     g_open = false;
@@ -761,17 +820,17 @@ void DrawMenu(double fps) {
     if (!open) return;
     Style();
     FinishBinding();
-    if (g_bind_row < 0) {  // tabs: Ctrl+Tab, Q and E, a controller's shoulders
+    if (g_bind_row < 0 && !io.WantTextInput && !ImGui::IsAnyItemActive()) {  // tabs: Ctrl+Tab, Q and E, a controller's shoulders
         int dir = 0;
         if (ImGui::IsKeyPressed(ImGuiKey_Q) || ImGui::IsKeyPressed(ImGuiKey_GamepadL1)) dir = -1;
         if (ImGui::IsKeyPressed(ImGuiKey_E) || ImGui::IsKeyPressed(ImGuiKey_GamepadR1)) dir = 1;
         if (ImGui::IsKeyPressed(ImGuiKey_Tab) && io.KeyCtrl) dir = io.KeyShift ? -1 : 1;
-        if (dir) g_tab = (g_tab + 3 + dir) % 3;
+        if (dir) g_tab = (g_tab + 4 + dir) % 4;
     }
 
     float em = Em();
     float vw = vp->Size.x, vh = vp->Size.y;
-    ImVec2 size{std::round(std::min(vh * 0.9f, vw * 0.94f)), std::round(vh * 0.58f)};
+    ImVec2 size{std::round(std::min(vh * 0.9f, vw * 0.94f)), std::round(vh * (g_tab == 3 ? 0.78f : 0.58f))};
     ImVec2 pos{std::round(vp->Pos.x + (vw - size.x) * 0.5f), std::round(vp->Pos.y + (vh - size.y) * 0.5f)};
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(size);
@@ -789,9 +848,9 @@ void DrawMenu(double fps) {
     y += em * 1.4f;
 
     // tabs
-    const char* tabs[] = {"Recomp Settings", "Mouse and Keyboard", "Controller"};
-    float tab_h = std::round(em * 1.45f), tab_w = inner_w / 3;
-    for (int i = 0; i < 3; i++) {
+    const char* tabs[] = {"Recomp", "Mouse & Keys", "Controller", "Xbox Live"};
+    float tab_h = std::round(em * 1.45f), tab_w = inner_w / 4;
+    for (int i = 0; i < 4; i++) {
         ImVec2 at{pos.x + pad + i * tab_w, y};
         ImGui::SetCursorScreenPos(at);
         ImGui::PushID(i);
@@ -811,7 +870,8 @@ void DrawMenu(double fps) {
     ImGui::PushItemWidth(-1);
     if (g_tab == 0) DrawRecomp();
     else if (g_tab == 1) DrawMouseKeyboard();
-    else DrawController();
+    else if (g_tab == 2) DrawController();
+    else DrawLive();
     ImGui::Dummy({0, em * 0.4f});
     ImGui::PopItemWidth();
     ImGui::EndChild();
