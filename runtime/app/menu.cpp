@@ -22,6 +22,7 @@
 #include <imgui.h>
 
 #include "app/app.h"
+#include "app/community.h"
 #include "audio/audio.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -614,6 +615,7 @@ void DrawController() {
 char g_password[129]{};
 void ResetTab() {
     if (g_tab == 3) {
+        g_draft.live_offline = false;
         g_draft.live_account = Defaults().live_account;
         SecureZeroMemory(g_password, sizeof g_password);
         return;
@@ -674,6 +676,7 @@ void Apply() {
     Settings& s = Get();
     bool display = s.display_mode != g_draft.display_mode || s.width != g_draft.width || s.height != g_draft.height;
     s = g_draft;
+    live::SetOffline(s.live_offline);
     live::Configure(s.live_account);
     audio::SetOutputMode(s.audio_output);
     ApplyKeys();
@@ -681,7 +684,126 @@ void Apply() {
     if (display) ApplyDisplay();
 }
 
+std::atomic<CommunityPage> g_requested{CommunityPage::Account};
+struct CommunityPanel {
+    uint64_t generation = 0;
+    CommunityPage page = CommunityPage::Account;
+    std::future<live::MatchReply> pending;
+    bool mutation = false;
+    bool loadFailed = false;
+    double refresh = 0;
+    std::string content, notice;
+    char tag[16]{}, message[161]{}, squad[25]{};
+
+    void Load() {
+        static const wchar_t* paths[] = {L"", L"friends", L"inbox", L"squad", L"players", L"stats"};
+        mutation = false;
+        pending = live::CommunityRequest(paths[int(page)], {});
+    }
+
+    void Select(CommunityPage next) {
+        page = next;
+        loadFailed = false;
+        content.clear();
+        notice.clear();
+        SecureZeroMemory(g_password, sizeof g_password);
+        if (page != CommunityPage::Account) Load();
+    }
+
+    void Action(const char* label, const wchar_t* path, std::string body) {
+        if (!ImGui::Button(label)) return;
+        mutation = true;
+        notice.clear();
+        pending = live::CommunityRequest(path, std::move(body));
+    }
+
+    bool Draw(const live::State& state) {
+        bool online = state.phase == live::Phase::SignedIn;
+        if (!online || generation != state.generation) {
+            *this = {};
+            generation = state.generation;
+        }
+        if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            auto reply = pending.get();
+            refresh = ImGui::GetTime() + 15;
+            if (reply.status != 200) {
+                notice = reply.data.empty() ? "Community service unavailable." : reply.data;
+                if (!mutation) {
+                    content.clear();
+                    loadFailed = true;
+                }
+            } else if (mutation) {
+                notice = reply.data;
+                if (page == CommunityPage::Inbox) message[0] = 0;
+                Load();
+            } else {
+                if (loadFailed) notice.clear();
+                loadFailed = false;
+                content = std::move(reply.data);
+            }
+        }
+        static const char* labels[] = {"Account", "Friends", "Inbox", "Squad", "Players", "Stats"};
+        for (int i = 0; i < 6; ++i) {
+            if (i) ImGui::SameLine(0, 8);
+            ImGui::BeginDisabled(i == int(page) || !online || (pending.valid() && mutation));
+            if (ImGui::Button(labels[i])) Select(CommunityPage(i));
+            ImGui::EndDisabled();
+        }
+        ImGui::Separator();
+        if (page == CommunityPage::Account) return false;
+        if (!pending.valid() && !ImGui::GetIO().WantTextInput && ImGui::GetTime() >= refresh) Load();
+        ImGui::Text("%s  /  %s", state.config.gamertag.c_str(), labels[int(page)]);
+        ImGui::SameLine(0, 12);
+        ImGui::BeginDisabled(pending.valid());
+        if (ImGui::Button("Refresh")) {
+            notice.clear();
+            Load();
+        }
+        if (page == CommunityPage::Friends || page == CommunityPage::Inbox || page == CommunityPage::Squad) {
+            ImGui::InputTextWithHint("##recipient", "Gamertag", tag, sizeof tag);
+            if (page == CommunityPage::Friends) {
+                Action("Request", L"request", tag);
+                ImGui::SameLine(0, 8);
+                Action("Accept", L"accept", tag);
+                ImGui::SameLine(0, 8);
+                Action("Remove / decline", L"remove", tag);
+            } else if (page == CommunityPage::Inbox) {
+                ImGui::InputTextWithHint("##message", "Message to a friend (160 ASCII characters)", message, sizeof message);
+                Action("Send", L"message", std::string(tag) + "\n" + message);
+            } else {
+                Action("Invite friend", L"invite", tag);
+                ImGui::InputTextWithHint("##squad", "Squad name", squad, sizeof squad);
+                Action("Create", L"create", squad);
+                ImGui::SameLine(0, 8);
+                Action("Join invited squad", L"join", squad);
+                ImGui::SameLine(0, 8);
+                if (ImGui::Button("Leave...")) ImGui::OpenPopup("Leave squad");
+                if (ImGui::BeginPopup("Leave squad")) {
+                    ImGui::TextUnformatted("Command passes to another member.\nAn empty squad is deleted.");
+                    Action("Confirm leave", L"leave", {});
+                    if (mutation && pending.valid()) ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+            }
+        } else if (page == CommunityPage::Players) {
+            ImGui::TextWrapped("Recent players from shared Live sessions.");
+        } else {
+            ImGui::TextWrapped("All-time shared Live sessions, including games hosted. Each lobby counts once per player.");
+        }
+        ImGui::EndDisabled();
+        if (!notice.empty()) ImGui::TextWrapped("%s", notice.c_str());
+        ImGui::Separator();
+        ImGui::TextWrapped("%s", content.empty() && pending.valid() ? "Loading..." : content.c_str());
+        return true;
+    }
+};
+CommunityPanel g_panel;
+
 void DrawLive() {
+    auto state = live::Current();
+    if (g_panel.Draw(state)) return;
+    Toggle("Appear offline", g_draft.live_offline, "Apply to hide your presence from friends. Public games stay listed.");
+    if (state.profile_offline) ImGui::TextWrapped("Appear Offline is enabled in the game profile.");
     auto& c = g_draft.live_account;
     Toggle("Enable community Xbox Live", c.enabled, "Use the original Black Arrow sign-in screen. Restart to refresh menu labels.");
     ImGui::TextWrapped("Shared across both games. In-game sign-in currently supports Black Arrow.");
@@ -700,7 +822,6 @@ void DrawLive() {
     ImGui::InputText("##password", g_password, sizeof g_password,
                      ImGuiInputTextFlags_Password | ImGuiInputTextFlags_NoUndoRedo);
     ImGui::TextWrapped("Sign-in enables Live and saves the password in Windows Credential Manager. Leave blank to reuse it.");
-    auto state = live::Current();
     bool same = state.config == c;
     ImGui::BeginDisabled(same && (state.phase == live::Phase::Pending || state.phase == live::Phase::SignedIn));
     bool create = ImGui::Button("Create account");
@@ -711,6 +832,8 @@ void DrawLive() {
         c.enabled = true;
         if (live::Valid(c)) {
             Get().live_account = c;
+            Get().live_offline = g_draft.live_offline;
+            live::SetOffline(Get().live_offline);
             Save();
             live::Configure(c);
             live::SignIn(create, g_password);
@@ -733,6 +856,7 @@ void DrawLive() {
 }
 
 void Close() {
+    g_panel = {};
     SecureZeroMemory(g_password, sizeof g_password);
     input::CancelKeyCapture();
     g_bind_row = -1;
@@ -807,7 +931,20 @@ void ToggleMenu() {
     g_open = true;
 }
 
+void OpenCommunity(CommunityPage page) { g_requested = page; }
+
 void DrawMenu(double fps) {
+    auto requested = g_requested.exchange(CommunityPage::Account);
+    if (requested != CommunityPage::Account && !g_open.load()) {
+        auto state = live::Current();
+        if (state.phase == live::Phase::SignedIn) {
+            ToggleMenu();
+            g_tab = 3;
+            g_panel.generation = state.generation;
+            g_panel.Select(requested);
+            LOGR("Live community page %d", int(requested));
+        }
+    }
     ImGuiIO& io = ImGui::GetIO();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     // the font was made for the monitor's height: a smaller window shrinks it

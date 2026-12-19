@@ -13,6 +13,8 @@ struct Config {
 enum class Phase { Offline, Pending, SignedIn, Failed };
 struct State {
     Config config;
+    uint64_t generation = 0;
+    bool profile_offline = false;
     Phase phase = Phase::Offline;
     uint64_t id = 0;
     std::string status = "Signed out";
@@ -24,6 +26,9 @@ struct MatchReply {
     std::string data;
 };
 std::future<MatchReply> MatchRequest(std::wstring action, std::string payload);
+std::future<MatchReply> CommunityRequest(std::wstring action, std::string payload);
+void SetOffline(bool offline);
+void NativePresence(uint32_t flags);
 State Current();
 void Configure(const Config& config);
 bool Valid(const Config& config);

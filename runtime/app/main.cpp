@@ -324,6 +324,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // crashed reading back a dump it had written (2026-12-05). 8192 is the C runtime's most.
     if (int limit = _setmaxstdio(8192); limit != 8192) LOGR("open file limit raise failed: %d", limit);
     app::Load();
+    live::SetOffline(app::Get().live_offline);
     live::Configure(app::Get().live_account);
     if (app::kGame.init) app::kGame.init();
     if (relaunched && !logx::kVerbose) LOGR("Relaunched: %s", IMAGE_XBE);

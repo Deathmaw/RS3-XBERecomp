@@ -33,6 +33,8 @@
 #include <vector>
 
 #include "app/app.h"
+#include "app/community.h"
+#include <string_view>
 #include "live.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -416,9 +418,36 @@ bool MenusFile(const char* path, std::vector<uint8_t>& data) {
 // (user, 2026-12-14). movement.cpp's pad hook, every port
 namespace {
 std::atomic<bool> g_main_page{false};
+using app::CommunityPage;
+std::atomic<CommunityPage> g_community{CommunityPage::Account};
+
+CommunityPage LiveSelection(uint8_t* base, uint32_t page) {
+    if (!page || !blackarrow::LiveEnabled()) return CommunityPage::Account;
+    std::string_view menu = Name(base, page, 8);
+    if (menu != "P_Community" && menu != "P_LiveMain") return CommunityPage::Account;
+    uint32_t focus = X86_MEM32(page + kPageFocus);
+    if (!Readable(focus, kState + 1) || !(X86_MEM8(focus + kState) & kEnabled)) return CommunityPage::Account;
+    std::string_view button = Name(base, focus, 4);
+    if (button == "B_Statistics") return CommunityPage::Stats;
+    if (button == "B_Friends") return CommunityPage::Friends;
+    if (button == "B_Inbox") return CommunityPage::Inbox;
+    if (button == "B_Players") return CommunityPage::Players;
+    if (button == "B_Myclans" || button == "B_MyclansCreate") return CommunityPage::Squad;
+    return CommunityPage::Account;
+}
 }
 
 void MainMenuQuitPad(int port, input::Pad& p) {
+    // Keep the game on the current page while the shared Live overlay handles the selection.
+    static bool pressed[4]{};
+    bool down = p.analog[0] > 30;
+    auto selected = g_community.load();
+    if (down && selected != CommunityPage::Account && !app::MenuOpen() &&
+        live::Current().phase == live::Phase::SignedIn) {
+        if (!pressed[port & 3]) app::OpenCommunity(selected);
+        p.analog[0] = 0;
+    }
+    pressed[port & 3] = down;
     static bool held[4] = {};
     bool& was = held[port & 3];
     if (blackarrow::LiveEnabled() || !g_main_page || app::MenuOpen()) {
@@ -444,6 +473,7 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     if (!menu) {
         input::SetMenuClick(true);
         g_main_page = false;
+        g_community = CommunityPage::Account;
         SetNameWheel(false);
         last_page = last_over = 0;
         return;
@@ -453,6 +483,7 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     if (page && std::strcmp(Name(base, page, 8), "P_SplitMenu") == 0)
         if (uint32_t own = SplitPage(base, std::max(input::KeyboardPort(), 0))) page = own;
     // the pages with the main menu's prompt bar (its X QUIT) that can be reached: Multiplayer too (user, 2026-12-14)
+    g_community = LiveSelection(base, page);
     g_main_page = page && (std::strcmp(Name(base, page, 8), "P_Main") == 0 ||
                            std::strcmp(Name(base, page, 8), "P_Multiplayer") == 0);
     SetNameWheel(page && std::strcmp(Name(base, page, 8), "P_VirtualKeyBoard") == 0);  // name_entry.cpp

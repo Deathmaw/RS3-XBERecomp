@@ -98,6 +98,7 @@ struct Settings {
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
     uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
     live::Config live_account;
+    bool live_offline = false;
     std::string join_ip;                   // co-op: a host past the LAN the system link search also asks
     bool operator==(const Settings&) const = default;
 };

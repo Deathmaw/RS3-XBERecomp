@@ -649,15 +649,17 @@ X86_FUNC(sub_00402786) {
 }
 
 // XOnlineNotificationSetState carries six stack words including a 64-bit
-// session ID. Keep presence local until a friends service is available.
+// session ID. Bit zero already reflects the in-game Appear Offline option.
 X86_EXTERN_FUNC(__imp__sub_0040287E);
 X86_FUNC(sub_0040287E) {
     if (!logon.active || !logon.connected || X86_MEM32(ctx.esp) != 0x198ABF)
         return __imp__sub_0040287E(ctx, base);
     auto slot = X86_MEM32(ctx.esp + 4);
+    auto flags = X86_MEM32(ctx.esp + 8);
     ctx.esp += 28;
     ctx.eax = slot < 4 && base[logon.users() + slot * 0x70 + 12] &&
               live::Current().phase == live::Phase::SignedIn ? 1 : kLogonFailed;
+    if (ctx.eax == 1) live::NativePresence(flags);
 }
 
 // Black Arrow requires a completed QoS array before it will display the

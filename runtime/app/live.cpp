@@ -23,6 +23,9 @@ struct Account {
     State state;
     uint64_t generation = 0;
     std::string session;
+    bool offline = false;
+    uint32_t flags = 0; // private until the title reports its profile preference
+    unsigned presence = 0;
 };
 // Workers only touch this process-lifetime state, never guest memory.
 Account& Store() { static auto* store = new Account; return *store; }
@@ -153,12 +156,26 @@ void Authenticate(Config c, uint64_t generation, bool create, std::string passwo
     bool saved = Remember(c, password);
     SecureZeroMemory(password.data(), password.size());
     state.id = id;
+    state.generation = generation;
     state.phase = Phase::SignedIn;
     state.status = "Signed in as " + reply.substr(82) + (saved ? "" : " (password not saved)");
     a.session = reply.substr(17, 64);
+    auto refresh = std::chrono::steady_clock::now() + std::chrono::minutes(10);
     while (generation == a.generation) {
         auto token = a.session;
-        if (a.changed.wait_for(lock, std::chrono::minutes(10), [&] { return generation != a.generation; })) break;
+        auto version = a.presence;
+        std::string update = token + (a.offline || !(a.flags & 1) ? "offline" :
+                                      (a.flags & 2) ? "playing" : "online");
+        lock.unlock();
+        std::string ignored;
+        Post(c, L"/v1/community/presence", update, ignored);
+        lock.lock();
+        a.changed.wait_for(lock, std::chrono::seconds(30), [&] {
+            return generation != a.generation || version != a.presence;
+        });
+        if (generation != a.generation) break;
+        if (std::chrono::steady_clock::now() < refresh) continue;
+        refresh = std::chrono::steady_clock::now() + std::chrono::minutes(10);
         lock.unlock();
         std::string result;
         DWORD rc = Post(c, L"/v1/refresh", token, result);
@@ -174,12 +191,12 @@ void Authenticate(Config c, uint64_t generation, bool create, std::string passwo
 }
 } // namespace
 
-std::future<MatchReply> MatchRequest(std::wstring action, std::string payload) {
+static std::future<MatchReply> ServiceRequest(std::wstring path, std::string payload) {
     auto& a = Store();
     std::lock_guard lock(a.lock);
     std::packaged_task<MatchReply()> request(
         [config = a.state.config, generation = a.generation, token = a.session,
-         path = L"/v1/matches/" + action, payload = std::move(payload)] {
+         path = std::move(path), payload = std::move(payload)] {
             MatchReply result;
             if (token.empty()) return result;
             std::string body = token + payload;
@@ -194,6 +211,34 @@ std::future<MatchReply> MatchRequest(std::wstring action, std::string payload) {
     auto future = request.get_future();
     std::thread(std::move(request)).detach();
     return future;
+}
+
+std::future<MatchReply> MatchRequest(std::wstring action, std::string payload) {
+    return ServiceRequest(L"/v1/matches/" + action, std::move(payload));
+}
+
+std::future<MatchReply> CommunityRequest(std::wstring action, std::string payload) {
+    return ServiceRequest(L"/v1/community/" + action, std::move(payload));
+}
+
+void SetOffline(bool offline) {
+    auto& a = Store();
+    std::lock_guard lock(a.lock);
+    if (offline == a.offline) return;
+    a.offline = offline;
+    ++a.presence;
+    a.changed.notify_all();
+}
+
+void NativePresence(uint32_t flags) {
+    auto& a = Store();
+    std::lock_guard lock(a.lock);
+    flags &= 3;
+    if (a.flags == flags) return;
+    a.flags = flags;
+    a.state.profile_offline = !(flags & 1);
+    ++a.presence;
+    a.changed.notify_all();
 }
 
 bool Valid(const Config& c) {
@@ -215,6 +260,7 @@ void Configure(const Config& c) {
     Logout(a.state.config, std::move(a.session));
     ++a.generation;
     a.changed.notify_all();
+    a.flags = 0;
     a.state = State{c};
 }
 void SignIn(bool create, std::string password) {
@@ -240,6 +286,8 @@ void SignOut(bool forget) {
     auto& s = a.state;
     Logout(s.config, std::move(a.session));
     s.id = 0;
+    a.flags = 0;
+    s.profile_offline = false;
     s.phase = Phase::Offline;
     s.status = "Signed out";
     if (forget && Valid(s.config)) {

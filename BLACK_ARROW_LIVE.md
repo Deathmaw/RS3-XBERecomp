@@ -17,6 +17,7 @@ The launcher layout keeps one `settings.toml` beside `RS3Launcher.exe`, one leve
 ```toml
 [xbox_live]
 enabled = false
+appear_offline = false
 gamertag = ""
 server = "http://127.0.0.1:30741"
 ```
@@ -29,7 +30,22 @@ The default database is `server/blackarrow/accounts.sqlite3`. Keep it across upg
 
 POST `/v1/register` and `/v1/login` take the gamertag, a newline and the password. Successful responses contain the hexadecimal ID, session token and original gamertag separated by spaces. POST `/v1/refresh` and `/v1/logout` take the session token alone. Keep request and response bodies out of logs.
 
-Black Arrow enumerates the configured tag locally. The native logon task reports a connection only after server authentication. The startup service list and presence calls are handled locally. The community service handles lobby publication, search and gameplay relay. Friends, voice and statistics remain unavailable. System Link keeps its separate LAN browser and transport.
+Black Arrow enumerates the configured tag locally. The native logon task reports a connection only after server authentication. System Link keeps its separate LAN browser and transport.
+
+## Presence, Community and Statistics
+
+In Black Arrow, select **Multiplayer > Xbox Live > Options > Xbox Live > Appear Offline** with A. The game stores this in the profile. **F10 > Xbox Live > Account > Appear offline** and **Apply** set a shared override in settings.toml. Either setting hides this session from friends. To show online, clear both and sign in through Black Arrow. Presence stays private until the game reports its preference. It expires after 75 seconds without updates. Another login to the same account may still show online. Public matches, recent players and participation counts remain visible.
+
+Sign in with two different gamertags. **F10 > Xbox Live** opens the shared panels. The corresponding Black Arrow Community entries and Statistics also open these panels above the game. Use the mouse and keyboard for the controls, then Escape or F10 to return. Community actions save immediately, independently of Apply.
+
+1. In **Friends**, type the second tag and select **Request**. On the other client, refresh Friends, enter the first tag and select **Accept**. Only accepted friends see presence. Remove / decline also cancels outgoing requests.
+2. In **Inbox**, enter a friend's tag and a message of up to 160 printable ASCII characters. The recipient sees their newest 25 messages with UTC timestamps. Messages are stored as plain text in the server database.
+3. In **Squad**, create a squad with a unique name. The captain enters a friend's tag and selects **Invite friend**. The recipient enters the invited squad name and selects **Join invited squad**. Each account can belong to one squad. Leaving transfers command or deletes the empty squad.
+4. **Players** shows up to 30 recent players. **Stats** shows your totals and the top 50 accounts by shared Live sessions. The relay counts a host and client once per lobby after two-way game traffic. Lobby traffic can qualify before a round starts. Reconnecting to the same listing adds no extra credit.
+
+Panels refresh every 15 seconds when idle. Start the updated Python service to add the tables to the existing database. Its console prints local time, HTTP status, authenticated gamertags, account and presence events, community actions, game listings, searches, relay joins and traffic summaries. Repeated unchanged presence updates are quiet. Treat the console and database as private. Request bodies, credentials, relay keys and message text are excluded from activity logs.
+
+The original friends and statistics screens are still incomplete. Round results, kills, skill rankings, squad recruitment and competition, voice and downloadable maps remain future work. The disc includes a separate downloader.xbe. This build does not run it or install content.
 
 ## Black Arrow match directory
 

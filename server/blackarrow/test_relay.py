@@ -53,6 +53,8 @@ class RelayTests(unittest.TestCase):
         self.send(host, h, 0, 1)
         self.send(client, c, 1, 1, b"join")
         first = self.receive(host, h, b"join")
+        self.relay.expire()
+        self.assertIn("No recent", self.db.request("community/players", self.host)[1])
         self.send(host, h, 2, 2, b"welcome")
         self.receive(client, c, b"welcome")
         self.send(client, c, 1, 1, b"duplicate")
@@ -63,6 +65,12 @@ class RelayTests(unittest.TestCase):
         self.send(client, c, 1, 3, b"old key")
         self.send(client, new, 1, 1, b"rejoin")
         self.assertGreater(self.receive(host, h, b"rejoin"), first)
+        self.relay.expire()
+        self.assertEqual(self.db.request("community/players", self.host), (200, "PlayerOne"))
+        board = self.db.request("community/stats", self.player)[1]
+        self.assertIn("HostGame    1 sessions    1 hosted", board)
+        self.assertIn("PlayerOne    1 sessions    0 hosted", board)
+        self.assertNotIn("PlayerTwo", board)
 
     def test_revocation(self):
         self.assertEqual(self.relay.grant(b"x" * 64 + self.sid)[0], 401)

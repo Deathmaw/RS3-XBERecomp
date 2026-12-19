@@ -1,5 +1,6 @@
 """Authenticated, host-routed Black Arrow datagrams. No client-specified IPs."""
 import hashlib
+from activity import log
 import hmac
 import secrets
 import socket
@@ -22,9 +23,13 @@ def sign(key, direction, packet):
 @dataclass
 class Peer:
     owner: bytes
+    mode: int
     key: bytes = field(default_factory=lambda: secrets.token_bytes(32))
     endpoints: dict = field(default_factory=dict)
     outgoing: int = 0
+    sent_game: bool = False
+    received_game: bool = False
+    counted: bool = False
     last_seen: float = field(default_factory=time.monotonic)
 
 
@@ -36,6 +41,10 @@ class Relay:
         self.sock.settimeout(0.25)
         self.lock = threading.Lock()
         self.rooms = {}
+        self.participants = []
+        self.packets = 0
+        self.volume = 0
+        self.report_at = time.monotonic() + 15
         self.stopped = threading.Event()
 
     def grant(self, data):
@@ -66,7 +75,7 @@ class Relay:
                 for old, existing in list(members.items()):
                     if existing.owner == owner:
                         del members[old]
-            room[slot] = peer = Peer(owner)
+            room[slot] = peer = Peer(owner, struct.unpack_from("<I", row[1], 20)[0])
             return 200, bytes([slot]) + peer.key
 
     def expire(self):
@@ -74,6 +83,7 @@ class Relay:
             now = int(time.time())
             for sid, room in list(self.rooms.items()):
                 if not db.execute("SELECT 1 FROM matches WHERE id=? AND expires>?", (sid, now)).fetchone():
+                    log.info("Relay closed   room=%s", sid.hex()[:8])
                     del self.rooms[sid]
                     continue
                 for i, peer in list(room.items()):
@@ -81,6 +91,24 @@ class Relay:
                             not db.execute("SELECT 1 FROM sessions WHERE digest=? AND expires>?",
                                            (peer.owner, now)).fetchone()):
                         del room[i]
+                        log.info("Relay timeout   room=%s slot=%d", sid.hex()[:8], i)
+            pending, self.participants = self.participants, []
+            if time.monotonic() >= self.report_at:
+                if self.rooms or self.packets:
+                    log.info("Relay 15s   rooms=%d peers=%d packets=%d bytes=%d",
+                             len(self.rooms), sum(map(len, self.rooms.values())), self.packets, self.volume)
+                self.packets = self.volume = 0
+                self.report_at = time.monotonic() + 15
+        if pending:
+            try:
+                with closing(sqlite3.connect(self.path, timeout=0.05)) as db, db:
+                    db.executemany("""INSERT OR IGNORE INTO participation(match,player,hosted,mode,seen)
+                        SELECT ?,s.account,?,?,? FROM sessions s WHERE s.digest=?""", pending)
+            except sqlite3.Error:
+                log.warning("Statistics write failed, retrying")
+                with self.lock:
+                    self.participants.extend(pending[:1024])
+
 
     def receive(self, raw, addr):
         if not HEADER.size + TAG <= len(raw) <= HEADER.size + TAG + MAX_PAYLOAD:
@@ -99,6 +127,7 @@ class Relay:
             peer.endpoints[port] = (seq, addr)
             peer.last_seen = time.monotonic()
             if not dst and packet[HEADER.size:] == b"leave":
+                log.info("Relay leave   room=%s slot=%d", sid.hex()[:8], src)
                 del room[src]
                 return
             target = room.get(dst)
@@ -108,6 +137,20 @@ class Relay:
                 target.outgoing += 1
                 forwarded = HEADER.pack(sid, src, dst, port, target.outgoing) + packet[HEADER.size:]
                 self.sock.sendto(forwarded + sign(target.key, b"S", forwarded), target.endpoints[port][1])
+                self.packets += 1
+                self.volume += len(packet) - HEADER.size
+                if port == 1000 and len(packet) > HEADER.size:
+                    client = target if src == 1 else peer
+                    if src == 1:
+                        client.received_game = True
+                    else:
+                        client.sent_game = True
+                    if client.sent_game and client.received_game:
+                        for slot, member in ((src, peer), (dst, target)):
+                            if not member.counted:
+                                member.counted = True
+                                self.participants.append((sid, int(slot == 1), member.mode, int(time.time()), member.owner))
+                                log.info("Gameplay traffic   room=%s slot=%d", sid.hex()[:8], slot)
 
     def run(self):
         cleanup = time.monotonic()

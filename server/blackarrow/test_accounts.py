@@ -45,6 +45,66 @@ class AccountTests(unittest.TestCase):
             codes = pool.map(lambda data: self.db.request("register", data)[0], [self.data, self.data.lower()])
             self.assertEqual(sorted(codes), [200, 409])
 
+    def test_community(self):
+        a = self.db.request("register", self.data)[1].split()[1].encode()
+        b = self.db.request("register", b"Second\nthrowaway-password")[1].split()[1].encode()
+
+        def call(token, action, text="", expected=200):
+            status, body = self.db.request("community/" + action, token + text.encode())
+            self.assertEqual(status, expected, action)
+            return body
+
+        call(a, "request", "second")
+        call(a, "accept", "Second", 403)
+        call(a, "message", "Second\nHello", 403)
+        call(a, "presence", "playing")
+        self.assertNotIn("Playing", call(b, "friends"))
+        call(b, "accept", "Test_User")
+        self.assertIn("Playing", call(b, "friends"))
+        with patch("accounts.time.time", return_value=accounts.time.time() + 80):
+            self.assertIn("Offline", call(b, "friends"))
+        call(a, "presence", "offline")
+        self.assertIn("Offline", call(b, "friends"))
+        call(a, "message", "Second\nHello")
+        call(a, "message", "Second\nHey\nthere", 400)
+        self.db = accounts.Accounts(self.path)
+        self.assertIn("Hello", call(b, "inbox"))
+        self.assertNotIn("Hello", call(a, "inbox"))
+        call(a, "create", "Rainbow")
+        call(b, "join", "Rainbow", 403)
+        call(a, "invite", "Second")
+        call(b, "join", "Rainbow")
+        self.assertIn("Test_User (captain)", call(b, "squad"))
+        call(a, "leave")
+        self.assertIn("Second (captain)", call(b, "squad"))
+        call(b, "leave")
+        call(b, "create", "Rainbow")
+        call(b, "remove", "Test_User")
+        call(a, "message", "Second\nHello", 403)
+        self.db.request("logout", b)
+        call(b, "inbox", expected=401)
+
+    def test_activity(self):
+        with accounts.server(self.path, 0) as server, self.assertLogs("rs3.live", level="INFO") as logs:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                def post(action, data):
+                    with closing(http.client.HTTPConnection(*server.server_address, timeout=5)) as client:
+                        client.request("POST", "/v1/" + action, data)
+                        return client.getresponse().read()
+                token = post("register", self.data).split()[1]
+                post("community/message", token + b"Second\nprivate-text")
+                post("matches/create", token + accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b""))
+            finally:
+                server.shutdown()
+                worker.join()
+        output = "\n".join(logs.output)
+        for value in ("Test_User", "Account created", "Community / message", "Create game", "players=1/2"):
+            self.assertIn(value, output)
+        for value in ("throwaway-password", token.decode(), "private-text"):
+            self.assertNotIn(value, output)
+
     def test_http(self):
         with accounts.server(self.path, 0) as server:
             worker = threading.Thread(target=server.serve_forever)
