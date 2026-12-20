@@ -1,4 +1,4 @@
-"""Black Arrow stat views. Store numeric title snapshots, never Xbox pointers."""
+"""Black Arrow and Rainbow Six 3 stat views. Store numeric title snapshots, never Xbox pointers."""
 import datetime
 import math
 import struct
@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS team_wins (
     player INTEGER, match BLOB, round INTEGER, PRIMARY KEY(player, match, round));
 CREATE TABLE IF NOT EXISTS round_wins (
     player INTEGER, match BLOB, wins INTEGER NOT NULL, PRIMARY KEY(player, match));
+CREATE TABLE IF NOT EXISTS rs3_stats (
+    player INTEGER, view INTEGER, period TEXT, field INTEGER, kind INTEGER, value NUMERIC,
+    PRIMARY KEY(view, period, player, field));
 CREATE TABLE IF NOT EXISTS title_stats (
     player INTEGER, view INTEGER, period TEXT, field INTEGER, kind INTEGER, value NUMERIC,
     PRIMARY KEY(view, period, player, field));
@@ -21,6 +24,25 @@ SOLO = range(10, 50)
 SQUAD = (100, 101, 102)
 VIEWS = {*range(1, 10), *SOLO, *SQUAD}
 TEAM_ID = 0xFE00000000000000
+# Original Rainbow Six 3 has three periods for each of co-op,
+# adversarial and dedicated play. Mode counters are grouped in thousands.
+# The third counter in each group is elapsed time (double). Field 8000
+# is the full rating, 65534 is its integer representation.
+RS3_FIELDS = {
+    1: {group + i: 3 if i == 2 else 1 for group in (1000, 2000, 3000) for i in range(5)},
+    4: {group + i: 3 if i == 2 else 1 for group in (4000, 5000, 6000, 7000) for i in range(3)},
+    7: {7500: 3},
+}
+
+
+def rs3_kind(view, key):
+    if key == 8000:
+        return 3
+    if key == 65534:
+        return 2
+    return RS3_FIELDS[view - (view - 1) % 3].get(key)
+
+
 HEADER = struct.Struct("<QII")
 FIELD = struct.Struct("<H2xI8s")
 BOARD = struct.Struct("<QIIII")
@@ -56,9 +78,16 @@ def squad_results(db, view, bucket):
     return sorted(rows, key=lambda row: (-row[2], row[3], row[1].lower()))
 
 
-def ranking(db, view, bucket):
+def ranking(db, view, bucket, rs3=False):
     if view in SQUAD:
         return squad_results(db, view, bucket)
+    if rs3:
+        return db.execute("""SELECT player, tag,
+            MAX(CASE WHEN field=8000 THEN value END) AS rating,
+            MAX(CASE WHEN field=7000 THEN value END) AS kills
+            FROM rs3_stats JOIN accounts ON accounts.id=player
+            WHERE view=? AND period=? GROUP BY player ORDER BY rating DESC,kills DESC,tag""",
+                          (view, bucket)).fetchall()
     return db.execute("""SELECT player, tag,
         MAX(CASE WHEN field=CASE WHEN view BETWEEN 10 AND 49 THEN 65534 ELSE 60 END
                  THEN value END) AS rating,
@@ -76,18 +105,21 @@ def position(board, view, rank):
     return rank
 
 
-def fields(db, view, bucket, uid, keys, rank, total, record=None):
+def fields(db, view, bucket, uid, keys, rank, total, record=None, rs3=False):
     if view in SQUAD:
         wins, losses = record or (0, 0)
         values = {20: (1, wins + losses), 21: (1, wins), 60: (3, wins),
                   65534: (2, wins), 65535: (1, rank), 65532: (1, total)}
         return b"".join(encode(k, values.get(k, (1, 0))) for k in keys)
+    table = "rs3_stats" if rs3 else "title_stats"
     values = {key: (kind, val) for key, kind, val in db.execute(
-        "SELECT field,kind,value FROM title_stats WHERE player=? AND view=? AND period=?",
+        f"SELECT field,kind,value FROM {table} WHERE player=? AND view=? AND period=?",
         (uid, view, bucket))}
     values[65535] = (1, rank)
-    values.setdefault(65534, (2, int(values.get(60, (3, 0))[1])))
+    values.setdefault(65534, (2, int(values.get(8000 if rs3 else 60, (3, 0))[1])))
     values[65532] = (1, total)
+    if rs3:
+        return b"".join(encode(k, values.get(k, (rs3_kind(view, k) or 1, 0))) for k in keys)
     if view in SOLO:
         for key in (11, 21, 31, 41):
             values.setdefault(key, (2, 0))
@@ -99,7 +131,11 @@ def fields(db, view, bucket, uid, keys, rank, total, record=None):
     return b"".join(encode(k, values.get(k, (3 if k in doubles else 1, 0))) for k in keys)
 
 
-def request(db, action, me, body, now, owner):
+def request(db, action, me, body, now, owner, rs3=False):
+    views = range(1, 10) if rs3 else VIEWS
+    solo = () if rs3 else SOLO
+    game = b"\x81" if rs3 else b"\x80"
+    table = "rs3_stats" if rs3 else "title_stats"
     try:
         if action in ("round-wins", "team-win"):
             sid, count = struct.unpack("<8sI", body)
@@ -130,11 +166,11 @@ def request(db, action, me, body, now, owner):
                          f"Kills {values.get(25, 0)}   Deaths {values.get(26, 0)}   Rounds won {wins}")
         if action == "board":
             anchor, start, count, view, n = BOARD.unpack_from(body)
-            if not (1 <= count <= 20 and 1 <= n <= 20 and view in VIEWS):
+            if not (1 <= count <= 20 and 1 <= n <= 20 and view in views):
                 return 400, ""
             keys = struct.unpack("<" + "H" * n, body[BOARD.size:])
             bucket = period(view, now)
-            board = ranking(db, view, bucket)
+            board = ranking(db, view, bucket, rs3)
             offset = max(0, start - 1)
             if anchor:
                 index = next((i for i, row in enumerate(board) if row[0] == anchor), None)
@@ -145,7 +181,7 @@ def request(db, action, me, body, now, owner):
             for i, (uid, tag, first, second) in enumerate(board[offset:offset + count], offset + 1):
                 data += struct.pack("<Q16s", uid, tag.encode("ascii"))
                 place = position(board, view, i)
-                data += fields(db, view, bucket, uid, keys, place, len(board), (first, second))
+                data += fields(db, view, bucket, uid, keys, place, len(board), (first, second), rs3)
             return 200, bytes(data)
 
         changes = []
@@ -154,7 +190,7 @@ def request(db, action, me, body, now, owner):
         while offset < len(body):
             uid, view, n = HEADER.unpack_from(body, offset)
             offset += HEADER.size
-            if view not in VIEWS or not 1 <= n <= 64:
+            if view not in views or not 1 <= n <= 64:
                 return 400, ""
             valid_id = uid >> 56 == 0xFE if view in SQUAD else 0 < uid < 2**63
             if not valid_id:
@@ -163,11 +199,11 @@ def request(db, action, me, body, now, owner):
             if action == "stat-read":
                 keys = struct.unpack_from("<" + "H" * n, body, offset)
                 offset += n * 2
-                board = ranking(db, view, bucket)
+                board = ranking(db, view, bucket, rs3)
                 rank = next((i for i, row in enumerate(board, 1) if row[0] == uid), 0)
                 record = board[rank - 1][2:] if rank else None
                 rank = position(board, view, rank)
-                result += fields(db, view, bucket, uid, keys, rank, len(board), record)
+                result += fields(db, view, bucket, uid, keys, rank, len(board), record, rs3)
                 if len(result) > 8192:
                     return 400, ""
                 continue
@@ -178,12 +214,15 @@ def request(db, action, me, body, now, owner):
                 offset += FIELD.size
                 if key in (65535, 65532):
                     continue  # assigned by the server
-                if kind not in (1, 2, 3) or not (1 <= key <= 60 or (key == 65534 and kind == 2)):
+                if rs3:
+                    if kind != rs3_kind(view, key):
+                        return 400, ""
+                elif kind not in (1, 2, 3) or not (1 <= key <= 60 or (key == 65534 and kind == 2)):
                     return 400, ""
                 value = struct.unpack_from({1: "<i", 2: "<q", 3: "<d"}[kind], raw)[0]
                 # Solo stores the completion date as a 64-bit FILETIME alongside
                 # its score. Keep it as an integer for exact native round trips.
-                timestamp = view in SOLO and key in (11, 21, 31, 41)
+                timestamp = view in solo and key in (11, 21, 31, 41)
                 if timestamp and kind != 2:
                     return 400, ""
                 limit = 2**63 - 1 if timestamp else 2**31 - 1
@@ -195,10 +234,10 @@ def request(db, action, me, body, now, owner):
         if action == "stat-write":
             if not changes:
                 return 403, ""
-            online = {row[1] for row in changes} - set(SOLO)
+            online = {row[1] for row in changes} - set(solo)
             if online:
-                listing = db.execute("SELECT info FROM matches WHERE owner=? AND expires>? AND substr(id,1,1)=x'80'",
-                                     (owner, now)).fetchone()
+                listing = db.execute("SELECT info FROM matches WHERE owner=? AND expires>? AND substr(id,1,1)=?",
+                                     (owner, now, game)).fetchone()
                 mode, dedicated = struct.unpack_from("<II", listing[0], 20) if listing else (None, None)
                 # The title reports dedicated uptime even before anyone joins.
                 # Only the hosting session can post those snapshots.
@@ -207,10 +246,10 @@ def request(db, action, me, body, now, owner):
                         return 403, ""
                 elif mode in (3, 5) and dedicated == 0 and online.issubset((1, 2, 3)):
                     pass  # Live co-op can start with only the host.
-                elif not db.execute("""SELECT 1 FROM participation p JOIN matches m ON m.id=p.match AND substr(m.id,1,1)=x'80'
-                                       WHERE player=? AND m.expires>?""", (me, now)).fetchone():
+                elif not db.execute("""SELECT 1 FROM participation p JOIN matches m ON m.id=p.match AND substr(m.id,1,1)=?
+                                       WHERE player=? AND m.expires>?""", (game, me, now)).fetchone():
                     return 403, ""
-            db.executemany("INSERT OR REPLACE INTO title_stats VALUES(?,?,?,?,?,?)", changes)
+            db.executemany(f"INSERT OR REPLACE INTO {table} VALUES(?,?,?,?,?,?)", changes)
         return 200, bytes(result)
     except struct.error:
         return 400, ""

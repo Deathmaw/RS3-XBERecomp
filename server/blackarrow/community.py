@@ -28,13 +28,16 @@ CREATE TABLE IF NOT EXISTS participation (
 CREATE INDEX IF NOT EXISTS played ON participation(player,seen);
 """
 
-ACTIONS = league.ACTIONS | title_stats.ACTIONS | {"create-profile", "edit-profile", "team-profile", "teams", "recent", "create-team", "mail", "roster", "request-id", "accept-id", "remove-id", "presence", "friends", "request", "accept", "remove", "message", "inbox",
+RS3_ACTIONS = {"rs3/" + name for name in ("stat-read", "stat-write", "board", "stats")}
+ACTIONS = RS3_ACTIONS | league.ACTIONS | title_stats.ACTIONS | {"create-profile", "edit-profile", "team-profile", "teams", "recent", "create-team", "mail", "roster", "request-id", "accept-id", "remove-id", "presence", "friends", "request", "accept", "remove", "message", "inbox",
            "squad", "create", "invite", "join", "leave", "players", "stats"}
 
 
 def request(db, action, owner, body, now):
     if action not in ACTIONS:
         return 404, ""
+    rs3 = action in RS3_ACTIONS
+    action = action.removeprefix("rs3/")
     reads = {"roster", "friends", "players", "inbox", "squad", "stats", "teams", "recent", "mail",
              "record", "board", "stat-read", "team-profile", "directory", "recruiters", "members", "calendar", "event", "competitions"}
     db.execute("BEGIN" if action in reads else "BEGIN IMMEDIATE")
@@ -51,7 +54,7 @@ def request(db, action, owner, body, now):
         if action not in {"stat-read", "board", "presence", "directory", "competitions", "recruiters"}:
             return 403, "Sign in with a saved account to use this feature."
     if action in title_stats.ACTIONS:
-        return title_stats.request(db, action, me, body, now, owner)
+        return title_stats.request(db, action, me, body, now, owner, rs3)
     try:
         text = body.decode("ascii")
     except UnicodeError:
@@ -98,12 +101,14 @@ def request(db, action, owner, body, now):
             return 200, b"".join(struct.pack("<Q16s", uid, tag.encode()) for uid, tag in rows)
         return 200, "\n".join(r[1] for r in rows) or "No recent players."
     if action == "stats":
+        game = b"\x81" if rs3 else b"\x80"
         rows = db.execute("""SELECT tag,COUNT(*),SUM(hosted) FROM participation
-            JOIN accounts ON player=accounts.id GROUP BY player ORDER BY COUNT(*) DESC,tag LIMIT 50""")
+            JOIN accounts ON player=accounts.id WHERE substr(match,1,1)=?
+            GROUP BY player ORDER BY COUNT(*) DESC,tag LIMIT 50""", (game,))
         lines = [f"{rank}.  {tag}    {total} sessions    {hosts} hosted"
                  for rank, (tag, total, hosts) in enumerate(rows, 1)]
-        total, hosts = db.execute("SELECT COUNT(*),COALESCE(SUM(hosted),0) FROM participation WHERE player=?",
-                                  (me,)).fetchone()
+        total, hosts = db.execute("SELECT COUNT(*),COALESCE(SUM(hosted),0) FROM participation WHERE player=? AND substr(match,1,1)=?",
+                                  (me, game)).fetchone()
         return 200, f"You    {total} sessions    {hosts} hosted\n\n" + ("\n".join(lines) or "No shared sessions yet.")
 
     squad = db.execute("""SELECT id,name,captain FROM squads JOIN members ON squad=id

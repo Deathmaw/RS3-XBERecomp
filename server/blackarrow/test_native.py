@@ -190,6 +190,70 @@ class NativeTests(unittest.TestCase):
         self.call(a, "stat-write", HEADER.pack(a[0], 50, 1) + rating, 400)
         self.call(a, "stat-write", snapshot + HEADER.pack(a[0], 4, 1) + rating, 403)
 
+    def test_rs3_leaderboards_and_shared_friends(self):
+        a, b = self.Alpha, self.Bravo
+        self.call(a, "request-id", str(b[0]).encode())
+        self.call(b, "accept-id", str(a[0]).encode())
+        self.call(a, "presence", b"playing")
+        info = accounts.LISTING.pack(1, 1, 0, 0, 0, 8, *([0] * 16), b"")
+        sid = self.db.request("matches/rs3/create", a[1] + info)[1]
+        with closing(sqlite3.connect(self.db.path)) as db, db:
+            for uid, _ in (a, b):
+                db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, uid, int(uid == a[0]), 8, 1))
+        for player, kills, deaths, rating in [(a, 1, 3, 984.25), (b, 3, 1, 1016.5)]:
+            snapshot = b""
+            for view in (4, 6, 5):
+                snapshot += HEADER.pack(player[0], view, 8)
+                for key in (5000, 7000):
+                    snapshot += encode(key, (1, kills)) + encode(key + 1, (1, deaths))
+                    snapshot += encode(key + 2, (3, 61.3125))
+                snapshot += encode(8000, (3, rating)) + encode(65534, (2, int(rating)))
+            self.call(player, "rs3/stat-write", snapshot)
+            self.call(player, "rs3/stat-write", snapshot)
+            self.call(player, "stat-write", snapshot, 400)
+        self.call(a, "rs3/stat-write", snapshot, 403)
+        self.call(a, "rs3/stat-write", HEADER.pack(a[0], 4, 1) + encode(5002, (1, 12)), 400)
+        self.call(a, "rs3/stat-write", HEADER.pack(a[0], 10, 1) + encode(8000, (3, 1)), 400)
+        self.db = accounts.Accounts(self.db.path)
+        self.assertEqual(struct.unpack("<Q16sI", self.call(b, "roster"))[2], 3)
+        for view in (4, 5, 6):
+            cols = struct.pack("<6H", 5000, 5001, 5002, 8000, 65534, 65535)
+            query = BOARD.pack(0, 1, 7, view, 6) + cols
+            board = self.call(a, "rs3/board", query)
+            self.assertEqual(struct.unpack_from("<IQ", board), (2, b[0]))
+            expected = (encode(5000, (1, 3)) + encode(5001, (1, 1)) + encode(5002, (3, 61.3125)) +
+                        encode(8000, (3, 1016.5)) + encode(65534, (2, 1016)) + encode(65535, (1, 1)))
+            self.assertEqual(board[28:124], expected)
+            self.assertEqual(self.call(a, "rs3/stat-read", HEADER.pack(b[0], view, 6) + cols), expected)
+            self.assertEqual(self.call(a, "board", query), bytes(4))
+        self.assertIn("1 sessions", self.call(a, "rs3/stats"))
+        self.assertIn("0 sessions", self.call(a, "stats"))
+        # The same account can post a different score for the same view in Black Arrow.
+        ba = HEADER.pack(a[0], 4, 2) + encode(25, (1, 11)) + encode(60, (3, 1200))
+        self.call(a, "stat-write", ba, 403)
+        sid = self.db.request("matches/create", a[1] + info)[1]
+        with closing(sqlite3.connect(self.db.path)) as db, db:
+            db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, a[0], 1, 8, 1))
+        self.call(a, "stat-write", ba)
+        for prefix, key, kills, rank in (("", 25, 11, 1), ("rs3/", 7000, 1, 2)):
+            read = HEADER.pack(a[0], 4, 2) + struct.pack("<HH", key, 65535)
+            self.assertEqual(self.call(a, prefix + "stat-read", read),
+                             encode(key, (1, kills)) + encode(65535, (1, rank)))
+            self.assertIn("1 sessions", self.call(a, prefix + "stats"))
+        self.call(b, "remove-id", str(a[0]).encode())
+        self.assertFalse(self.call(a, "roster"))
+
+    def test_rs3_coop_and_dedicated(self):
+        a = self.Alpha
+        for mode, dedicated, first, key in ((3, 0, 1, 3002), (8, 1, 7, 7500)):
+            info = accounts.LISTING.pack(1, 3, 0, 0, 0, mode, dedicated, *([0] * 15), b"")
+            self.db.request("matches/rs3/create", a[1] + info)
+            for view in range(first, first + 3):
+                field = encode(key, (3, 123.5))
+                self.call(a, "rs3/stat-write", HEADER.pack(a[0], view, 2) + field + encode(8000, (3, 1000)))
+                result = self.call(a, "rs3/board", BOARD.pack(0, 1, 7, view, 2) + struct.pack("<HH", key, 65535))
+                self.assertEqual(result[28:], field + encode(65535, (1, 1)))
+
     def test_team_round_credit(self):
         a, b = self.Alpha, self.Bravo
         info = accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b"")

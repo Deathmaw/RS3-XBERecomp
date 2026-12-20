@@ -222,6 +222,9 @@ std::future<MatchReply> MatchRequest(std::wstring action, std::string payload) {
 }
 
 std::future<MatchReply> CommunityRequest(std::wstring action, std::string payload) {
+    if (app::kGame.title_id == 0x55530013 &&
+        (action == L"stat-read" || action == L"stat-write" || action == L"board" || action == L"stats"))
+        action = L"rs3/" + action;
     return ServiceRequest(L"/v1/community/" + action, std::move(payload));
 }
 

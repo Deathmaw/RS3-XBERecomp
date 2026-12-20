@@ -789,7 +789,7 @@ struct CommunityPanel {
         } else if (page == CommunityPage::Players) {
             ImGui::TextWrapped("Recent players from shared Live sessions.");
         } else {
-            ImGui::TextWrapped("All-time shared Live sessions, including games hosted. Each lobby counts once per player.");
+            ImGui::TextWrapped("This game's Xbox Live sessions, including games hosted. Each lobby counts once per player.");
         }
         ImGui::EndDisabled();
         if (!notice.empty()) ImGui::TextWrapped("%s", notice.c_str());

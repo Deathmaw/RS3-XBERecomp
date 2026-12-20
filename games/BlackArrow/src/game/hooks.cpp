@@ -24,6 +24,7 @@
 #include "core/log.h"
 #include "xdk/hle.h"
 #include "xdk/live_match.h"
+#include "xdk/live_community.h"
 
 // FIX (2026-12-11, first boot): D3DDevice_SetDepthClipPlanes (Near, Far, Flags; stdcall, ret 0xC) at 0x45E020, not
 // named by the symbol scan, so the original ran: it writes NV097_SET_CLIP_MIN / MAX into the push buffer through the
@@ -390,273 +391,22 @@ X86_FUNC(sub_00402761) {
     ctx.eax = 0;
 }
 
-// Black Arrow allocates the native 100-entry friends array itself (0x1914BC).
-// Give its two background services and list enumerator distinct task handles.
-namespace roster {
-uint32_t pool = 0;
-bool closing = false;
-std::future<live::MatchReply> fetch, change;
-std::chrono::steady_clock::time_point refresh;
-std::string rows;
-bool Owns(uint32_t handle) {
-    return pool && (handle == pool || handle == pool + 4 || handle == pool + 8);
-}
-uint32_t Poll(uint32_t handle, uint32_t caller) {
-    if (caller == 0x1913A2 || caller == 0x191413) return 0x1500F2;
-    if (handle != pool + 8) return 0;
-    if (closing) return 0x1500F0;
-    using namespace std::chrono;
-    if (change.valid()) {
-        if (change.wait_for(seconds(0)) != std::future_status::ready) return 0;
-        auto result = change.get();
-        if (result.status != 200) LOGR("Live friends: change failed (%u)", result.status);
-        refresh = {};
+#define LIVE_FRIEND(address, function, fallback) \
+    X86_EXTERN_FUNC(__imp__sub_##address); \
+    X86_FUNC(sub_##address) { \
+        if (fallback) return __imp__sub_##address(ctx, base); \
+        roster::function(ctx, base); \
     }
-    if (!fetch.valid()) {
-        if (steady_clock::now() < refresh) return 0;
-        fetch = live::CommunityRequest(L"roster", {});
-        return 0;
-    }
-    if (fetch.wait_for(seconds(0)) != std::future_status::ready) return 0;
-    auto r = fetch.get();
-    refresh = steady_clock::now() + seconds(10);
-    if (r.status != 200 || r.data.size() % 28 || r.data.size() > 2800) {
-        LOGR("Live friends: listing failed (%u)", r.status);
-        rows.clear();
-    } else rows = std::move(r.data);
-    return 0x1500F1;
-}
-uint32_t Change(const wchar_t* action, uint64_t uid) {
-    if (!uid || change.valid()) return 0x80152008;
-    fetch = {};
-    change = live::CommunityRequest(action, std::to_string(uid));
-    return 0;
-}
-} // namespace roster
-
-X86_EXTERN_FUNC(__imp__sub_004028F0);
-X86_FUNC(sub_004028F0) {
-    if (!logon.connected) return __imp__sub_004028F0(ctx, base);
-    if (!roster::pool) roster::pool = mem::AllocSystem(16);
-    roster::rows.clear();
-    roster::fetch = {};
-    roster::change = {};
-    ctx.eax = kLogonFailed;
-    if (roster::pool) {
-        X86_MEM32(X86_MEM32(ctx.esp + 8)) = roster::pool;
-        ctx.eax = 0;
-    }
-    ctx.esp += 12;
-}
-
-X86_EXTERN_FUNC(__imp__sub_00402984);
-X86_FUNC(sub_00402984) {
-    if (!logon.connected || !roster::pool) return __imp__sub_00402984(ctx, base);
-    X86_MEM32(X86_MEM32(ctx.esp + 8)) = roster::pool + 4;
-    ctx.eax = 0;
-    ctx.esp += 12;
-}
-
-X86_EXTERN_FUNC(__imp__sub_004028FB);
-X86_FUNC(sub_004028FB) {
-    if (!logon.connected || !roster::pool || X86_MEM32(ctx.esp + 4)) return __imp__sub_004028FB(ctx, base);
-    X86_MEM32(X86_MEM32(ctx.esp + 12)) = roster::pool + 8;
-    roster::closing = false;
-    roster::refresh = {};
-    ctx.eax = 0;
-    ctx.esp += 16;
-}
-
-X86_EXTERN_FUNC(__imp__sub_00402906);
-X86_FUNC(sub_00402906) {
-    if (!roster::Owns(X86_MEM32(ctx.esp + 4))) return __imp__sub_00402906(ctx, base);
-    roster::closing = true;
-    ctx.eax = 0;
-    ctx.esp += 8;
-}
-
-X86_EXTERN_FUNC(__imp__sub_00402911);
-X86_FUNC(sub_00402911) {
-    if (!logon.connected || X86_MEM32(ctx.esp) != 0x1911F8) return __imp__sub_00402911(ctx, base);
-    auto out = X86_MEM32(ctx.esp + 12);
-    uint32_t count = std::min<uint32_t>(X86_MEM32(ctx.esp + 8), uint32_t(roster::rows.size() / 28));
-    for (unsigned i = 0; out && i < count; ++i) {
-        auto src = roster::rows.data() + 28 * i;
-        auto dst = base + out + 0x56 * i;
-        std::memset(dst, 0, 0x56);
-        std::memcpy(dst, src, 8);
-        std::memcpy(dst + 12, src + 8, 15);
-        std::memcpy(dst + 28, src + 24, 4);
-    }
-    ctx.eax = out ? count : 0;
-    ctx.esp += 16;
-}
-
-X86_EXTERN_FUNC(__imp__sub_00402932);
-X86_FUNC(sub_00402932) {
-    if (!logon.connected) return __imp__sub_00402932(ctx, base);
-    ctx.eax = roster::Change(L"request-id", X86_MEM64(ctx.esp + 8));
-    ctx.esp += 20;
-}
-
-X86_EXTERN_FUNC(__imp__sub_00402927);
-X86_FUNC(sub_00402927) {
-    if (!logon.connected) return __imp__sub_00402927(ctx, base);
-    ctx.eax = roster::Change(L"remove-id", X86_MEM64(X86_MEM32(ctx.esp + 8)));
-    ctx.esp += 12;
-}
-
-X86_EXTERN_FUNC(__imp__sub_00402954);
-X86_FUNC(sub_00402954) {
-    if (!logon.connected) return __imp__sub_00402954(ctx, base);
-    ctx.eax = roster::Change(X86_MEM32(ctx.esp + 12) == 1 ? L"accept-id" : L"remove-id", X86_MEM64(X86_MEM32(ctx.esp + 8)));
-    ctx.esp += 16;
-}
-
-// The friends manager also asks for a mute list before allowing enumeration.
-// There is no voice service yet. Return an empty list for this sign-in call.
-X86_EXTERN_FUNC(__imp__sub_00402975);
-X86_FUNC(sub_00402975) {
-    if (!logon.connected || X86_MEM32(ctx.esp) != 0x1912AF) return __imp__sub_00402975(ctx, base);
-    X86_MEM32(X86_MEM32(ctx.esp + 16)) = 0;
-    X86_MEM32(X86_MEM32(ctx.esp + 24)) = 0;
-    ctx.eax = 0;
-    ctx.esp += 28;
-}
-
-// XOnlineStat tasks. Only the game thread accesses guest pointers. The
-// service receives packed numbers and IDs, never guest addresses.
-namespace stats {
-struct Task {
-    std::future<live::MatchReply> pending;
-    std::string data;
-    uint32_t result = 0, count = 0, columns = 0;
-};
-Task tasks[5]; // statistics read, write, teams, members and calendar
-uint32_t pool = 0;
-Task* Find(uint32_t h) {
-    if (!pool || (h != pool && h != pool + 4 && h != pool + 8 && h != pool + 12 && h != pool + 16)) return nullptr;
-    return &tasks[(h - pool) / 4];
-}
-
-bool Buffer(uint32_t addr, size_t size) {
-    if (!size || addr < 0x10000 || size > 8192 || addr > UINT32_MAX - size) return false;
-    for (size_t i = 0; i < size; i += 4096)
-        if (!mem::IsCommitted(addr + uint32_t(i))) return false;
-    return mem::IsCommitted(addr + uint32_t(size - 1));
-}
-
-uint32_t Begin(uint8_t* base, uint32_t out, const wchar_t* name, std::string payload,
-               uint32_t count, uint32_t columns, unsigned slot = 0) {
-    if (!pool) pool = mem::AllocSystem(20);
-    if (!pool || !Buffer(out, 4) || payload.size() > 8128) return kLogonFailed;
-    Task& t = tasks[slot];
-    if (t.pending.valid()) return kLogonFailed;
-    t = {};
-    t.pending = live::CommunityRequest(name, std::move(payload));
-    t.count = count;
-    t.columns = columns;
-    X86_MEM32(out) = pool + slot * 4;
-    return 0;
-}
-
-uint32_t Poll(Task& t) {
-    if (!t.pending.valid()) return t.result;
-    if (t.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return 0;
-    auto reply = t.pending.get();
-    if (reply.status == 200) {
-        t.data = std::move(reply.data);
-        return t.result = 0x1500F0;
-    }
-    LOGR("Live statistics: request failed (%u)", reply.status);
-    return t.result = reply.status == 404 ? 0x80159003 : kLogonFailed;
-}
-
-uint32_t Personal(uint8_t* base, uint32_t args, bool writing) {
-    auto n = X86_MEM32(args), item = X86_MEM32(args + 4);
-    if (!n || n > 32 || !Buffer(item, n * 24)) return kLogonFailed;
-    std::string body;
-    unsigned total = 0;
-    bool adversarial = false;
-    for (unsigned i = 0; i < n; ++i, item += 24) {
-        if (X86_MEM32(item + 12) == 4) adversarial = true;
-        auto fields = X86_MEM32(item + 20), count = X86_MEM32(item + 16);
-        if (!count || count > 64 || !Buffer(fields, count * 16)) return kLogonFailed;
-        total += count;
-        if (total > 512) return kLogonFailed;
-        body.append((char*)base + item, 8);
-        body.append((char*)base + item + 12, 8);
-        for (unsigned j = 0; j < count; ++j, fields += 16) {
-            body.append((char*)base + fields, 2);
-            if (!writing) continue;
-            auto type = X86_MEM32(fields + 4);
-            if (type < 1 || type > 3) return kLogonFailed;
-            body.append(2, 0);
-            // The guest union holds an int32, int64 or double. Only int32 has padding.
-            body.append((char*)base + fields + 4, type == 1 ? 8 : 12);
-            if (type == 1) body.append(4, 0);
-        }
-    }
-    if (writing && adversarial) blackarrow::WatchRoundResult();
-    if (writing) LOGR("Live statistics: submitting %u views, %u fields", n, total);
-    return Begin(base, X86_MEM32(args + 12), writing ? L"stat-write" : L"stat-read",
-                 std::move(body), n, total, writing);
-}
-
-uint32_t Details(uint8_t* base, uint32_t args) {
-    auto t = Find(X86_MEM32(args));
-    auto n = X86_MEM32(args + 4), item = X86_MEM32(args + 8);
-    if (!t || t->result != 0x1500F0 || t->count != n || !Buffer(item, n * 24) ||
-        t->data.size() != t->columns * 16) return kLogonFailed;
-    size_t offset = 0;
-    for (unsigned i = 0; i < n; ++i, item += 24) {
-        auto fields = X86_MEM32(item + 20), count = X86_MEM32(item + 16);
-        if (count > 64 || !Buffer(fields, count * 16) || offset + count * 16 > t->data.size()) return kLogonFailed;
-        std::memcpy(base + fields, t->data.data() + offset, count * 16);
-        offset += count * 16;
-    }
-    return 0;
-}
-
-uint32_t Board(uint8_t* base, uint32_t args) {
-    auto anchor = X86_MEM32(args), count = X86_MEM32(args + 8);
-    auto n = X86_MEM32(args + 16), cols = X86_MEM32(args + 20);
-    if (!count || count > 20 || n > 20 || !Buffer(cols, n * 2) || (anchor && !Buffer(anchor, 8)))
-        return kLogonFailed;
-    std::string payload(8, 0);
-    if (anchor) std::memcpy(payload.data(), base + anchor, 8);
-    payload.append((char*)base + args + 4, 16);
-    payload.append((char*)base + cols, n * 2);
-    return Begin(base, X86_MEM32(args + 28), L"board", std::move(payload), count, n);
-}
-
-uint32_t Results(uint8_t* base, uint32_t args) {
-    auto t = Find(X86_MEM32(args));
-    auto n = X86_MEM32(args + 4), rows = X86_MEM32(args + 8), capacity = X86_MEM32(args + 12);
-    auto fields = X86_MEM32(args + 16), total = X86_MEM32(args + 20), returned = X86_MEM32(args + 24);
-    if (!t || t->result != 0x1500F0 || n != t->count || t->columns * n != capacity ||
-        !Buffer(rows, n * 44) || !Buffer(fields, capacity * 16) || !Buffer(total, 4) ||
-        !Buffer(returned, 4) || t->data.size() < 4) return kLogonFailed;
-    auto stride = 24 + t->columns * 16;
-    auto size = t->data.size() - 4;
-    if (size % stride || size / stride > n) return kLogonFailed;
-    auto p = t->data.data();
-    std::memcpy(base + total, p, 4);
-    X86_MEM32(returned) = uint32_t(size / stride);
-    for (unsigned i = 0; i < size / stride; ++i) {
-        auto src = p + 4 + stride * i;
-        auto dst = base + rows + 44 * i;
-        std::memset(dst, 0, 44);
-        std::memcpy(dst, src, 8);
-        if (uint8_t(src[7]) == 0xFE) {
-            // Squad rows use the same 32-byte slot for a UTF-16 name.
-            for (int j = 0; j < 15; ++j) dst[12 + j * 2] = src[8 + j];
-        } else std::memcpy(dst + 12, src + 8, 15);
-        std::memcpy(base + fields + t->columns * 16 * i, src + 24, t->columns * 16);
-    }
-    return 0;
-}
-} // namespace stats
+LIVE_FRIEND(004028F0, Start, !logon.connected)
+LIVE_FRIEND(00402984, StartMute, !logon.connected || !roster::pool)
+LIVE_FRIEND(004028FB, Enumerate, !logon.connected || !roster::pool || X86_MEM32(ctx.esp + 4))
+LIVE_FRIEND(00402906, Close, !roster::Owns(X86_MEM32(ctx.esp + 4)))
+LIVE_FRIEND(00402911, List, !logon.connected || X86_MEM32(ctx.esp) != 0x1911F8)
+LIVE_FRIEND(00402932, Request, !logon.connected)
+LIVE_FRIEND(00402927, Remove, !logon.connected)
+LIVE_FRIEND(00402954, Answer, !logon.connected)
+LIVE_FRIEND(00402975, MuteList, !logon.connected || X86_MEM32(ctx.esp) != 0x1912AF)
+#undef LIVE_FRIEND
 
 #define LIVE_STAT(address, words, expression) \
     X86_EXTERN_FUNC(__imp__sub_##address); \
@@ -665,7 +415,7 @@ uint32_t Results(uint8_t* base, uint32_t args) {
         ctx.eax = expression; \
         ctx.esp += 4 * (words + 1); \
     }
-LIVE_STAT(00402A03, 4, stats::Personal(base, ctx.esp + 4, true))
+LIVE_STAT(00402A03, 4, stats::Personal(base, ctx.esp + 4, true, blackarrow::WatchRoundResult))
 LIVE_STAT(00402A0E, 4, stats::Personal(base, ctx.esp + 4, false))
 LIVE_STAT(00402A19, 5, stats::Details(base, ctx.esp + 4))
 LIVE_STAT(00402A28, 8, stats::Board(base, ctx.esp + 4))
@@ -1001,7 +751,8 @@ X86_FUNC(sub_00402740) {
         return;
     }
     if (roster::Owns(X86_MEM32(ctx.esp + 4))) {
-        ctx.eax = roster::Poll(X86_MEM32(ctx.esp + 4), X86_MEM32(ctx.esp));
+        auto caller = X86_MEM32(ctx.esp);
+        ctx.eax = roster::Poll(X86_MEM32(ctx.esp + 4), caller == 0x1913A2 || caller == 0x191413);
         ctx.esp += 8;
         return;
     }

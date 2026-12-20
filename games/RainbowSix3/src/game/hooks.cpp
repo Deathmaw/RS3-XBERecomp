@@ -21,6 +21,7 @@
 #include "kernel/memory.h"
 #include "xdk/hle.h"
 #include "xdk/live_match.h"
+#include "xdk/live_community.h"
 
 // FIX (2026-12-04): the disc security check XapiInitProcess makes (sub_000A03C2, called at 0xA05F3, no arguments,
 // plain ret; success is eax >= 0). RS3's certificate (+0x1D8 bit 0) asks for READ DVD STRUCTURE of the disc's
@@ -174,6 +175,18 @@ X86_FUNC(sub_00387801) {
 // XONLINE_S_LOGON_CONNECTION_ESTABLISHED and then asks for the result.
 X86_EXTERN_FUNC(__imp__sub_003877E0);
 X86_FUNC(sub_003877E0) {
+    if (auto task = stats::Find(X86_MEM32(ctx.esp + 4))) {
+        ctx.eax = stats::Poll(*task);
+        ctx.esp += 8;
+        return;
+    }
+    if (roster::Owns(X86_MEM32(ctx.esp + 4))) {
+        auto caller = X86_MEM32(ctx.esp);
+        ctx.eax = roster::Poll(X86_MEM32(ctx.esp + 4), caller == 0x162292 || caller == 0x1622A5 ||
+                               caller == 0x162303 || caller == 0x162317);
+        ctx.esp += 8;
+        return;
+    }
     if (auto task = match::Find(X86_MEM32(ctx.esp + 4))) {
         auto status = match::Poll(*task);
         ctx.eax = status == 1 ? 0x1500F0 : status;
@@ -197,6 +210,7 @@ X86_FUNC(sub_003877E0) {
         }
         // Keep the title's selected account (used for profile lookup) in sync.
         SetUser(base + logon.selected_user, s);
+        for (auto& task : stats::tasks) task = {};
         logon.connected = true;
         LOGR("RS3 Live: community account authenticated");
     }
@@ -223,6 +237,17 @@ X86_FUNC(sub_0038781B) {
 // XOnlineTaskClose
 X86_EXTERN_FUNC(__imp__sub_003877EB);
 X86_FUNC(sub_003877EB) {
+    if (auto task = stats::Find(X86_MEM32(ctx.esp + 4))) {
+        *task = {};
+        ctx.eax = 0;
+        ctx.esp += 8;
+        return;
+    }
+    if (roster::Owns(X86_MEM32(ctx.esp + 4))) {
+        ctx.eax = 0;
+        ctx.esp += 8;
+        return;
+    }
     if (auto task = match::Find(X86_MEM32(ctx.esp + 4))) {
         *task = {};
         ctx.eax = 0;
@@ -420,18 +445,35 @@ MATCH_HOOK(003878F2, 3, MatchSearchGetResults)
 MATCH_HOOK(003878FD, 4, MatchSearchParse)
 #undef MATCH_HOOK
 
-// The native statistics service dereferences the missing SDK object even
-// when opening Create Match. Keep these requests out of Black Arrow's
-// rankings and let the game handle unavailable stats on its own.
-#define RS3_STAT_UNAVAILABLE(address, words) \
+#define LIVE_FRIEND(address, function, fallback) \
+    X86_EXTERN_FUNC(__imp__sub_##address); \
     X86_FUNC(sub_##address) { \
-        ctx.eax = 0x80150005; \
-        ctx.esp += 4 + 4 * (words); \
+        if (fallback) return __imp__sub_##address(ctx, base); \
+        roster::function(ctx, base); \
     }
-RS3_STAT_UNAVAILABLE(00387AAD, 4)
-RS3_STAT_UNAVAILABLE(00387AB8, 4)
-RS3_STAT_UNAVAILABLE(00387AD2, 8)
-#undef RS3_STAT_UNAVAILABLE
+LIVE_FRIEND(0038794D, Start, !logon.connected)
+LIVE_FRIEND(00387A2E, StartMute, !logon.connected || !roster::pool)
+LIVE_FRIEND(00387958, Enumerate, !logon.connected || !roster::pool || X86_MEM32(ctx.esp + 4))
+LIVE_FRIEND(00387963, Close, !roster::Owns(X86_MEM32(ctx.esp + 4)))
+LIVE_FRIEND(0038796E, List, !logon.connected || X86_MEM32(ctx.esp) != 0x1620E8)
+LIVE_FRIEND(0038798F, Request, !logon.connected)
+LIVE_FRIEND(00387984, Remove, !logon.connected)
+LIVE_FRIEND(003879F3, Answer, !logon.connected)
+LIVE_FRIEND(00387A1F, MuteList, !logon.connected || X86_MEM32(ctx.esp) != 0x16219F)
+#undef LIVE_FRIEND
+
+// After sign-out there is no SDK statistics object to call.
+#define LIVE_STAT(address, words, expression) \
+    X86_FUNC(sub_##address) { \
+        ctx.eax = logon.connected ? (expression) : 0x80150005; \
+        ctx.esp += 4 * (words + 1); \
+    }
+LIVE_STAT(00387AAD, 4, stats::Personal(base, ctx.esp + 4, true))
+LIVE_STAT(00387AB8, 4, stats::Personal(base, ctx.esp + 4, false))
+LIVE_STAT(00387AC3, 5, stats::Details(base, ctx.esp + 4))
+LIVE_STAT(00387AD2, 8, stats::Board(base, ctx.esp + 4))
+LIVE_STAT(00387AE1, 9, stats::Results(base, ctx.esp + 4))
+#undef LIVE_STAT
 
 X86_EXTERN_FUNC(__imp__sub_003A1C75);
 X86_FUNC(sub_003A1C75) {

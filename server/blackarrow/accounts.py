@@ -254,7 +254,8 @@ class Handler(BaseHTTPRequestHandler):
         self.quiet = False
         self.connection.settimeout(5)
         size = self.headers.get("Content-Length", "")
-        limit = 8192 if self.path in ("/v1/community/stat-write", "/v1/community/stat-read") else 256
+        limit = 8192 if self.path in ("/v1/community/stat-write", "/v1/community/stat-read",
+                                      "/v1/community/rs3/stat-write", "/v1/community/rs3/stat-read") else 256
         if self.path in ("/v1/community/create-profile", "/v1/community/edit-profile"):
             limit = 1024
         if self.path in ("/v1/register", "/v1/login"):

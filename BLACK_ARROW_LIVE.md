@@ -6,12 +6,20 @@ The two games share **F10 > Xbox Live**, one account server, and credentials sav
 
 1. In the development package run **6 - Play Rainbow Six 3.bat**. For a source build, use `games/RainbowSix3/run_network.bat`. A first launch may ask you to create a local Xbox game profile. That profile is separate from your community account.
 2. With Live enabled, press Start to sign in. Use **X** on the main menu to sign out or reconnect. With Live disabled, X keeps its offline Quit action.
-3. Choose **Xbox Live > Create Match** on the host. Choose **Quick Match** or **OptiMatch** on the second PC with a different gamertag. Confirm the network warning if displayed. Select **OK** to play without statistics. Press **X** to ready up in the lobby.
+3. Choose **Xbox Live > Create Match** on the host. Choose **Quick Match** or **OptiMatch** on the second PC with a different gamertag. Confirm the network warning if displayed. Press **X** to ready up in the lobby.
 4. For LAN games choose **System Link** on the main menu. See [System Link instructions](SYSTEM_LINK.md). No Python service is required for LAN games.
 
 The original title uses `/v1/matches/rs3/` on the same server. Black Arrow keeps its existing matchmaking URLs. The games have separate listings and route admission. Both use the direct UDP and relay settings described below. A shared account does not enable cross-title play.
 
-Verified on one PC with two instances using Sharpshooter on Chemical Plant. Both Live searches, joining, leaving and rejoining worked. Rainbow Six 3's native statistics, friends, downloads and dedicated server workflow are outside this milestone. The Black Arrow feature notes below apply to Black Arrow unless stated otherwise.
+### Friends and statistics
+
+Use a registered account to save progress. From **Xbox Live**, select a recent player and send a friend request. The other player can accept it in **Friends**. Requests, accepted friends, removals and presence use the same account in both games. In Black Arrow, look under **Community > Friends**.
+
+Open **Xbox Live > Statistics** to browse overall co-op, Mission, Terrorist Hunt, overall adversarial, Survival, Sharpshooter, Team Survival and dedicated server statistics. Select a player for details. The server ranks players by the game's rating within each category and period. Adversarial modes share one rating and use total adversarial kills to break ties. **F10 > Xbox Live > Stats** counts sessions for the current game, including lobbies.
+
+Restart the updated Python service once with the existing database. It adds a separate Rainbow Six 3 statistics table automatically. Black Arrow scores stay intact. Earlier rounds without uploaded statistics cannot be recovered. Both titles use the same server address.
+
+Two local clients verified Sharpshooter uploads, leaderboard details and friend requests. Downloads and unattended dedicated hosting for the original game remain untested. The Black Arrow feature notes below apply to Black Arrow unless stated otherwise.
 
 This is an independent development service. Use a new password unique to this service. Never enter Microsoft or Xbox credentials.
 

@@ -1,10 +1,12 @@
 // Use a disposable server, tag and Windows credential. Run create, resume, then forget.
-#include "app/live.h"
+#include "app/app.h"
 #include <cassert>
 #include <chrono>
 #include <cstdio>
 #include <random>
 #include <thread>
+
+const app::GameInfo app::kGame = {.title_id = 0x55530037};
 
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
