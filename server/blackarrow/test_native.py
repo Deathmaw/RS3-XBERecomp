@@ -64,6 +64,36 @@ class NativeTests(unittest.TestCase):
         self.assertIn("#1   Wins 1   Losses 0", self.call(a, "event", code))
         self.assertIn("#2   Wins 0   Losses 1", self.call(b, "event", code))
 
+    def test_survival_wire_format(self):
+        # The title sends doubles for both play time and ELO, and a
+        # separate signed 64-bit score used by the native ranking display.
+        a, b = self.Alpha, self.Bravo
+        info = accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b"")
+        sid = self.db.request("matches/create", a[1] + info)[1]
+        with closing(sqlite3.connect(self.db.path)) as db, db:
+            for uid, _ in (a, b):
+                db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, uid, int(uid == a[0]), 6, 1))
+        for player, kills, deaths, rating in [(a, 0, 1, 984), (b, 1, 0, 1016)]:
+            snapshot = b""
+            for view in (4, 6, 5):
+                snapshot += HEADER.pack(player[0], view, 8)
+                for key in (10, 25):
+                    snapshot += struct.pack("<H2xIi4x", key, 1, kills)
+                    snapshot += struct.pack("<H2xIi4x", key + 1, 1, deaths)
+                    snapshot += struct.pack("<H2xId", key + 2, 3, 145.75)
+                snapshot += struct.pack("<H2xId", 60, 3, rating + 0.25)
+                snapshot += struct.pack("<H2xIq", 65534, 2, rating)
+            self.call(player, "stat-write", snapshot)
+        for view in (4, 5, 6):
+            cols = struct.pack("<6H", 25, 26, 27, 60, 65534, 65535)
+            top = self.call(a, "board", BOARD.pack(0, 1, 1, view, 6) + cols)
+            self.assertEqual(struct.unpack_from("<IQ", top), (2, b[0]))
+            self.assertEqual(struct.unpack_from("<d", top, 28 + 2 * 16 + 8)[0], 145.75)
+            self.assertEqual(struct.unpack_from("<d", top, 28 + 3 * 16 + 8)[0], 1016.25)
+            self.assertEqual(struct.unpack_from("<q", top, 28 + 4 * 16 + 8)[0], 1016)
+        self.assertIn("Rank 2", self.call(a, "record"))
+        self.assertIn("Kills 1   Deaths 0   Rounds won 0", self.call(b, "record"))
+
     def test_native_stats(self):
         a, b = self.Alpha, self.Bravo
         header = HEADER.pack(a[0], 4, 3)
@@ -76,6 +106,13 @@ class NativeTests(unittest.TestCase):
             for uid, _ in (a, b):
                 db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, uid, int(uid == a[0]), 8, 1))
         self.assertEqual(len(self.call(a, "recent")), 24)
+        for count in (1, 1, 2, 1):
+            self.call(a, "round-wins", sid + struct.pack("<I", count))
+        self.assertIn("Rounds won 2", self.call(a, "record"))
+        self.assertIn("Rounds won 0", self.call(b, "record"))
+        self.call(a, "round-wins", bytes(8) + struct.pack("<I", 1), 403)
+        self.call(b, "round-wins", sid, 400)
+        self.call(b, "round-wins", sid + bytes(4), 400)
         for _ in range(2):
             self.call(a, "stat-write", snapshot)
         self.call(a, "stat-write", snapshot[:-1], 400)

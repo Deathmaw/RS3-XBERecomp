@@ -745,7 +745,9 @@ uint32_t Personal(uint8_t* base, uint32_t args, bool writing) {
     if (!n || n > 32 || !Buffer(item, n * 24)) return kLogonFailed;
     std::string body;
     unsigned total = 0;
+    bool adversarial = false;
     for (unsigned i = 0; i < n; ++i, item += 24) {
+        if (X86_MEM32(item + 12) == 4) adversarial = true;
         auto fields = X86_MEM32(item + 20), count = X86_MEM32(item + 16);
         if (!count || count > 64 || !Buffer(fields, count * 16)) return kLogonFailed;
         total += count;
@@ -758,10 +760,12 @@ uint32_t Personal(uint8_t* base, uint32_t args, bool writing) {
             auto type = X86_MEM32(fields + 4);
             if (type < 1 || type > 3) return kLogonFailed;
             body.append(2, 0);
-            body.append((char*)base + fields + 4, type == 2 ? 12 : 8);
-            if (type != 2) body.append(4, 0);
+            // The guest union holds an int32, int64 or double. Only int32 has padding.
+            body.append((char*)base + fields + 4, type == 1 ? 8 : 12);
+            if (type == 1) body.append(4, 0);
         }
     }
+    if (writing && adversarial) blackarrow::WatchRoundResult();
     if (writing) LOGR("Live statistics: submitting %u views, %u fields", n, total);
     return Begin(base, X86_MEM32(args + 12), writing ? L"stat-write" : L"stat-read",
                  std::move(body), n, total, writing);

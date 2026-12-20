@@ -634,6 +634,10 @@ void HostLive(uint64_t id) {
     std::lock_guard lock(g_lock);
     relay::Begin(id, 0);
 }
+uint64_t LiveRoom() {
+    std::lock_guard lock(g_lock);
+    return relay::route.slot ? relay::route.id : 0;
+}
 void StopLive() {
     std::lock_guard lock(g_lock);
     relay::Reset();

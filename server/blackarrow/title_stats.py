@@ -4,11 +4,13 @@ import math
 import struct
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS round_wins (
+    player INTEGER, match BLOB, wins INTEGER NOT NULL, PRIMARY KEY(player, match));
 CREATE TABLE IF NOT EXISTS title_stats (
     player INTEGER, view INTEGER, period TEXT, field INTEGER, kind INTEGER, value NUMERIC,
     PRIMARY KEY(view, period, player, field));
 """
-ACTIONS = {"board", "stat-read", "stat-write"}
+ACTIONS = {"round-wins", "record", "board", "stat-read", "stat-write"}
 HEADER = struct.Struct("<QII")
 FIELD = struct.Struct("<H2xI8s")
 BOARD = struct.Struct("<QIIII")
@@ -25,7 +27,7 @@ def period(view, now):
 
 def encode(key, item):
     kind, value = item
-    return FIELD.pack(key, kind, struct.pack({1: "<i", 2: "<q", 3: "<f"}[kind], value))
+    return FIELD.pack(key, kind, struct.pack({1: "<i", 2: "<q", 3: "<d"}[kind], value))
 
 
 def ranking(db, view, bucket):
@@ -42,13 +44,33 @@ def fields(db, view, bucket, uid, keys, rank, total):
         "SELECT field,kind,value FROM title_stats WHERE player=? AND view=? AND period=?",
         (uid, view, bucket))}
     values[65535] = (1, rank)
-    values[65534] = (2, int(values.get(60, (3, 0))[1]))
+    values.setdefault(65534, (2, int(values.get(60, (3, 0))[1])))
     values[65532] = (1, total)
-    return b"".join(encode(k, values.get(k, (3 if k == 60 else 1, 0))) for k in keys)
+    return b"".join(encode(k, values.get(k, (3 if k in (12, 17, 22, 27, 32, 37, 60) else 1, 0))) for k in keys)
 
 
 def request(db, action, me, body, now):
     try:
+        if action == "round-wins":
+            sid, wins = struct.unpack("<8sI", body)
+            if not 1 <= wins <= 10000:
+                return 400, ""
+            if not db.execute("""SELECT 1 FROM participation p JOIN matches m ON m.id=p.match
+                              WHERE p.player=? AND p.match=? AND m.expires>?""", (me, sid, now)).fetchone():
+                return 403, ""
+            # The scoreboard is cumulative for the lobby. Replaying a result,
+            # reconnecting or receiving an older update cannot add a win.
+            db.execute("""INSERT INTO round_wins VALUES(?,?,?)
+                          ON CONFLICT(player,match) DO UPDATE SET wins=MAX(wins,excluded.wins)""",
+                       (me, sid, wins))
+            return 200, ""
+        if action == "record":
+            values = dict(db.execute("""SELECT field,value FROM title_stats
+                                     WHERE player=? AND view=4 AND period='all'""", (me,)))
+            wins = db.execute("SELECT COALESCE(SUM(wins),0) FROM round_wins WHERE player=?", (me,)).fetchone()[0]
+            rank = next((i for i, row in enumerate(ranking(db, 4, "all"), 1) if row[0] == me), None)
+            return 200, (f"Adversarial   Rank {rank or '-'}   ELO {int(values.get(60, 0))}\n"
+                         f"Kills {values.get(25, 0)}   Deaths {values.get(26, 0)}   Rounds won {wins}")
         if action == "board":
             anchor, start, count, view, n = BOARD.unpack_from(body)
             if not (1 <= count <= 20 and 1 <= n <= 20 and view in range(1, 103)):
@@ -91,11 +113,11 @@ def request(db, action, me, body, now):
             for _ in range(n):
                 key, kind, raw = FIELD.unpack_from(body, offset)
                 offset += FIELD.size
-                if key in (65534, 65535, 65532):
+                if key in (65535, 65532):
                     continue  # assigned by the server
-                if kind not in (1, 2, 3) or not 1 <= key <= 60:
+                if kind not in (1, 2, 3) or not (1 <= key <= 60 or (key == 65534 and kind == 2)):
                     return 400, ""
-                value = struct.unpack_from({1: "<i", 2: "<q", 3: "<f"}[kind], raw)[0]
+                value = struct.unpack_from({1: "<i", 2: "<q", 3: "<d"}[kind], raw)[0]
                 if not math.isfinite(value) or not 0 <= value <= 2**31 - 1:
                     return 400, ""
                 changes.append((me, view, bucket, key, kind, value))

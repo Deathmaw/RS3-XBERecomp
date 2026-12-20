@@ -32,7 +32,7 @@ def request(db, action, owner, body, now):
     if action not in ACTIONS:
         return 404, ""
     reads = {"roster", "friends", "players", "inbox", "squad", "stats", "teams", "recent", "mail",
-             "board", "stat-read", "directory", "recruiters", "members", "calendar", "event", "competitions"}
+             "record", "board", "stat-read", "directory", "recruiters", "members", "calendar", "event", "competitions"}
     db.execute("BEGIN" if action in reads else "BEGIN IMMEDIATE")
     row = db.execute("SELECT account FROM sessions WHERE digest=? AND expires>?", (owner, now)).fetchone()
     if not row:

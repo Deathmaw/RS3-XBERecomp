@@ -418,7 +418,7 @@ namespace mail {
 void Show(X86Context& ctx, uint8_t* base, const std::string& text);
 }
 namespace {
-enum class LeaguePage { None, Squad, Directory, Calendar };
+enum class LeaguePage { None, Squad, Directory, Calendar, Statistics };
 std::atomic<LeaguePage> leagueFocus{LeaguePage::None};
 std::atomic<int> leagueButton{-1};
 
@@ -470,6 +470,8 @@ struct League {
         auto focus = active ? X86_MEM32(active + kPageFocus) : 0;
         LeaguePage current = LeaguePage::None;
         if (IsButton(base, focus)) {
+            if (!std::strcmp(name, "P_LiveMain") && !std::strcmp(Name(base, focus, 4), "B_Statistics"))
+                current = LeaguePage::Statistics;
             if (!std::strcmp(name, "P_RecruitingClans")) current = LeaguePage::Directory;
             if (!std::strcmp(name, "P_EventCalendar")) current = LeaguePage::Calendar;
             if (!std::strcmp(name, "P_Community") && !std::strcmp(Name(base, focus, 4), "B_Myclans"))
@@ -482,7 +484,7 @@ struct League {
         auto state = live::Current();
         if (state.phase != live::Phase::SignedIn) return;
         uint32_t placement = X86_MEM32(focus + kPlacement);
-        if (current != LeaguePage::Squad &&
+        if (current != LeaguePage::Squad && current != LeaguePage::Statistics &&
             (!Readable(placement, 0x58) || X86_MEM32(placement) != kListVtable)) return;
         if (generation != state.generation || page != current || placement != list) {
             *this = {};
@@ -515,6 +517,10 @@ struct League {
                 } else armed.clear();
             }
             mail::Show(ctx, base, result.data.empty() ? "Service unavailable." : result.data);
+            return;
+        }
+        if (current == LeaguePage::Statistics) {
+            if (key == 2) Request(L"record");
             return;
         }
         if (current == LeaguePage::Squad) {
@@ -574,7 +580,8 @@ void LeaguePad(int port, input::Pad& p) {
         bool& swallow = captured[port & 3][i];
         if (!down) swallow = false;
         if (down && !previous && page != LeaguePage::None &&
-            !(page == LeaguePage::Squad && i == 0) && !app::MenuOpen()) {
+            !(page == LeaguePage::Squad && i == 0) &&
+            !(page == LeaguePage::Statistics && i != 2) && !app::MenuOpen()) {
             leagueButton = i;
             swallow = true;
         }

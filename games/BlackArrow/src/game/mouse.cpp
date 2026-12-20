@@ -24,6 +24,8 @@
 
 
 #include "app/app.h"
+#include "live.h"
+#include "xdk/live_relay.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "gpu/screen2d.h"
@@ -46,7 +48,7 @@ bool Readable(uint32_t a, uint32_t n) { return a >= 0x10000 && mem::IsCommitted(
 // the inventory wheel's first opening (perf log, 2026-12-13). So a scan looks for every name the hooks use (kKnown)
 // not looked for yet, at once, by their first two letters
 const char* const kKnown[] = {
-    "Rotation", "Level", "Pauser", "Pawn", "ViewTarget", "FovAngle", "DefaultFOV", "m_CurrentCircumstantialAction",
+    "PlayerReplicationInfo", "m_iRoundsWon", "Rotation", "Level", "Pauser", "Pawn", "ViewTarget", "FovAngle", "DefaultFOV", "m_CurrentCircumstantialAction",
     "m_Door", "aQueryTarget", "bHasAction", "bInRange",
     "m_fWalkingSpeed", "m_fCrouchedWalkingSpeed", "XLevel", "m_bIsDeadBody", "MovementAnims", "CollisionHeight",
     "CrouchHeight", "Velocity", "m_fPeeking", "m_bPeekRight", "m_bWantsToPeek", "m_bAim", "m_bPeekingTransition",
@@ -278,7 +280,55 @@ bool Paused(uint8_t* base) {
 float g_rest_x = 0, g_rest_y = 0;  // fractions of a unit not written yet
 bool g_lean_play = false;  // in play with the lean's fields found: the keys' lean is run here
 
+// The title submits kills and deaths separately from its replicated
+// scoreboard. The winner update can arrive after the stat write on a client.
+struct RoundResult {
+    uint64_t room = 0, generation = 0;
+    std::chrono::steady_clock::time_point until{}, next{};
+    std::future<live::MatchReply> pending;
+    uint32_t submitted = 0;
+    void Poll(uint8_t* base, uint32_t controller) {
+        using namespace std::chrono;
+        if (!room) return;
+        auto now = steady_clock::now();
+        if (now > until) { room = 0; return; }
+        if (now < next) return;
+        next = now + milliseconds(250);
+        if (live::Current().generation != generation || xnet::LiveRoom() != room) {
+            room = 0;
+            return;
+        }
+        if (pending.valid()) {
+            if (pending.wait_for(seconds(0)) != std::future_status::ready) return;
+            auto result = pending.get();
+            LOGR("Live statistics: rounds won %u, status %u", submitted, result.status);
+            if (result.status != 200) {
+                submitted = 0;
+                next = now + seconds(2);
+                return;
+            }
+        }
+        auto at = Offset(base, controller, "PlayerReplicationInfo");
+        if (!at || !Readable(controller, at + 4)) return;
+        auto info = X86_MEM32(controller + at);
+        auto offset = info ? Offset(base, info, "m_iRoundsWon") : 0;
+        if (!offset || !Readable(info, offset + 4)) return;
+        auto wins = X86_MEM32(info + offset);
+        if (wins <= submitted || wins > 10000) return;
+        std::string body(reinterpret_cast<const char*>(&room), 8);
+        body.append(reinterpret_cast<const char*>(&wins), 4);
+        pending = live::CommunityRequest(L"round-wins", std::move(body));
+        submitted = wins;
+    }
+} roundResult;
 }  // namespace
+
+void blackarrow::WatchRoundResult() {
+    roundResult = {};
+    roundResult.room = xnet::LiveRoom();
+    roundResult.generation = live::Current().generation;
+    roundResult.until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+}
 
 // movement.cpp: the keys' lean presses come here (TakePeekStarted), not to the controller's D-pad
 bool LeanPlay() { return g_lean_play; }
@@ -362,6 +412,7 @@ X86_FUNC(sub_001A5260) {
     if (view < 0) return;
     uint32_t controller = Readable(viewport + kActor, 4) ? X86_MEM32(viewport + kActor) : 0;
     if (!Readable(controller, 0x400)) return;
+    if (!view) roundResult.Poll(base, controller);
     PadLookPerSecond(base, controller, view);  // every player's stick look
     // the keyboard and mouse: the viewport of the player they are set on (Input Devices), player 1's if beyond the
     // players in play.
