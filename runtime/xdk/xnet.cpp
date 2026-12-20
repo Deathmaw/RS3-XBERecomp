@@ -3,7 +3,7 @@
 // WSANOTINITIALISED on their own, and the XOnline calls with XONLINE_E_NOT_INITIALIZED.
 // Addresses: an XNADDR's ina is the peer's real IPv4, so secure addresses map to IPs one to one.
 // With --instance N the game binds 127.0.0.N and a broadcast goes to the other loopback instances.
-// Black Arrow restricts System Link to private addresses. For other titles with a public Join IP,
+// Both Rainbow Six games restrict System Link to private addresses. For other titles with a public Join IP,
 // the system link search's broadcasts also go to that address, and the host's
 // broadcasts (a LAN discovery may answer every search with one, to 255.255.255.255) go to the public addresses
 // that have reached it. With one peer (co-op) a LAN address in an XNADDR, which only means something on its
@@ -450,7 +450,7 @@ int Decode(SOCKET socket, uint8_t* data, int length, sockaddr_in& src, uint16_t 
 }
 } // namespace relay
 
-bool LanOnly() { return app::kGame.title_id == 0x55530037; }
+bool LanOnly() { return app::kGame.title_id == 0x55530037 || app::kGame.title_id == 0x55530013; }
 
 uint64_t NatKey(uint32_t address, uint16_t port) { return uint64_t(address) << 16 | port; }
 
@@ -532,7 +532,7 @@ void Init() {
         g_instance = app::Instance();
         g_local = g_instance ? htonl(0x7F000000u | uint32_t(g_instance)) : PrimaryAddress();
         LOGR("xnet: %s address %s", g_instance ? "loopback instance" : "LAN", Ip(g_local).c_str());
-        if (!g_instance && app::kGame.network_link) {
+        if (!g_instance && (app::kGame.network_link || (LanOnly() && app::Get().live_account.enabled))) {
             g_broadcast = LanBroadcast(g_local);
             LOGR("xnet: discovery broadcast %s", Ip(g_broadcast).c_str());
         }
@@ -854,7 +854,7 @@ HLE_STDCALL(WSAStartup, 2) {
     return 0;
 }
 HLE_STDCALL(XNetGetEthernetLinkStatus, 0) {
-    bool live_enabled = app::kGame.title_id == 0x55530037 && app::Get().live_account.enabled;
+    bool live_enabled = LanOnly() && app::Get().live_account.enabled;
     return app::kGame.network_link || live_enabled ? kLinkUp : 0;
 }
 HLE_STDCALL(XOnlineStartup, 1) { return 0; }

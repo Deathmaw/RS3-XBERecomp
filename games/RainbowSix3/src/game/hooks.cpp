@@ -20,6 +20,7 @@
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "xdk/hle.h"
+#include "xdk/live_match.h"
 
 // FIX (2026-12-04): the disc security check XapiInitProcess makes (sub_000A03C2, called at 0xA05F3, no arguments,
 // plain ret; success is eax >= 0). RS3's certificate (+0x1D8 bit 0) asks for READ DVD STRUCTURE of the disc's
@@ -95,7 +96,183 @@ X86_FUNC(sub_00409F00) {
     __imp__sub_00409F00(ctx, base);
 }
 
-// The automatic "Xbox Live sign in" screen ("NOT INITIALIZED", 2026-12-05). 0x352A60 runs after the profile: its
+// Rainbow Six 3 uses the same account records as Black Arrow. The native
+// login manager at 0x165BF0 retains its own selected-user array until
+// XOnlineTaskClose. Only its logon task is handled here.
+namespace {
+struct Logon {
+    uint32_t handle = 0;
+    bool active = false;
+    bool connected = false;
+    live::Config account;
+    uint32_t selected_user = 0;
+    uint32_t users() const { return handle + 0x20; }
+    bool owns(uint32_t task) const { return active && task == handle; }
+} logon;
+
+void SetUser(uint8_t* record, const live::State& s) {
+    uint64_t id = s.id ? s.id : 1; // temporary selection until the server replies
+    std::memcpy(record, &id, sizeof id);
+    std::memcpy(record + 0x0C, s.config.gamertag.c_str(), s.config.gamertag.size() + 1);
+}
+constexpr uint32_t kLogonFailed = 0x80151000;
+constexpr uint32_t kConnected = 0x1510F0;
+}
+
+// XOnlineGetUsers, sixteen 0x70-byte records and a separate count.
+X86_EXTERN_FUNC(__imp__sub_003877F6);
+X86_FUNC(sub_003877F6) {
+    auto s = live::Current();
+    if (!s.config.enabled || X86_MEM32(ctx.esp) != 0x165B68)
+        return __imp__sub_003877F6(ctx, base);
+    uint32_t users = X86_MEM32(ctx.esp + 4), count = X86_MEM32(ctx.esp + 8);
+    ctx.esp += 12;
+    ctx.eax = 0x80004003;
+    if (!users || !count) return;
+    std::memset(base + users, 0, 0x700);
+    X86_MEM32(count) = live::Valid(s.config) ? 1 : 0;
+    if (X86_MEM32(count)) SetUser(base + users, s);
+    ctx.eax = 0;
+}
+
+// XOnlineLogon
+X86_EXTERN_FUNC(__imp__sub_00387801);
+X86_FUNC(sub_00387801) {
+    auto s = live::Current();
+    if (!s.config.enabled || X86_MEM32(ctx.esp) != 0x165C4D)
+        return __imp__sub_00387801(ctx, base);
+    uint32_t users = X86_MEM32(ctx.esp + 4), out = X86_MEM32(ctx.esp + 20);
+    ctx.esp += 24;
+    ctx.eax = kLogonFailed;
+    if (!users || !out || !live::Valid(s.config)) return;
+    if (!logon.handle) logon.handle = mem::AllocSystem(0x20 + 4 * 0x70);
+    if (!logon.handle) return;
+    bool selected = false;
+    std::memset(base + logon.users(), 0, 4 * 0x70);
+    for (unsigned i = 0; i < 4; ++i) {
+        auto offset = i * 0x70;
+        if (std::memcmp(base + users + offset + 12, s.config.gamertag.c_str(), s.config.gamertag.size() + 1)) continue;
+        SetUser(base + logon.users() + offset, s);
+        logon.selected_user = users + offset;
+        selected = true;
+        break;
+    }
+    if (!selected) {
+        LOGR("RS3 Live: selected account changed, reopen sign-in");
+        return;
+    }
+    logon.account = s.config;
+    logon.active = true;
+    logon.connected = false;
+    X86_MEM32(out) = logon.handle;
+    live::SignIn(false);
+    LOGR("RS3 Live: logon requested");
+    ctx.eax = 0;
+}
+
+// XOnlineTaskContinue. The native manager at 0x166179 waits for
+// XONLINE_S_LOGON_CONNECTION_ESTABLISHED and then asks for the result.
+X86_EXTERN_FUNC(__imp__sub_003877E0);
+X86_FUNC(sub_003877E0) {
+    if (auto task = match::Find(X86_MEM32(ctx.esp + 4))) {
+        auto status = match::Poll(*task);
+        ctx.eax = status == 1 ? 0x1500F0 : status;
+        ctx.esp += 8;
+        return;
+    }
+    if (!logon.owns(X86_MEM32(ctx.esp + 4))) return __imp__sub_003877E0(ctx, base);
+    ctx.esp += 8;
+    auto s = live::Current();
+    ctx.eax = kLogonFailed;
+    if (s.config != logon.account) return;
+    if (s.phase == live::Phase::Pending) ctx.eax = 0;
+    if (s.phase != live::Phase::SignedIn) {
+        if (s.phase == live::Phase::Failed) LOGR("RS3 Live: %s", s.status.c_str());
+        return;
+    }
+    if (!logon.connected) {
+        for (unsigned i = 0; i < 4; ++i) {
+            auto user = logon.users() + i * 0x70;
+            if (base[user + 12]) SetUser(base + user, s);
+        }
+        // Keep the title's selected account (used for profile lookup) in sync.
+        SetUser(base + logon.selected_user, s);
+        logon.connected = true;
+        LOGR("RS3 Live: community account authenticated");
+    }
+    match::Heartbeat();
+    ctx.eax = kConnected;
+}
+
+// XOnlineLogonTaskGetResults
+X86_EXTERN_FUNC(__imp__sub_00387810);
+X86_FUNC(sub_00387810) {
+    if (!logon.owns(X86_MEM32(ctx.esp + 4))) return __imp__sub_00387810(ctx, base);
+    ctx.esp += 8;
+    ctx.eax = logon.connected ? 0 : kLogonFailed;
+}
+
+// XOnlineGetLogonUsers
+X86_EXTERN_FUNC(__imp__sub_0038781B);
+X86_FUNC(sub_0038781B) {
+    if (!logon.active || !logon.connected) return __imp__sub_0038781B(ctx, base);
+    ctx.esp += 4;
+    ctx.eax = logon.users();
+}
+
+// XOnlineTaskClose
+X86_EXTERN_FUNC(__imp__sub_003877EB);
+X86_FUNC(sub_003877EB) {
+    if (auto task = match::Find(X86_MEM32(ctx.esp + 4))) {
+        *task = {};
+        ctx.eax = 0;
+        ctx.esp += 8;
+        return;
+    }
+    if (!logon.owns(X86_MEM32(ctx.esp + 4))) return __imp__sub_003877EB(ctx, base);
+    xnet::StopLive();
+    match::hosted = 0;
+    logon.connected = false;
+    logon.active = false;
+    auto state = live::Current();
+    if (state.config == logon.account && (state.phase == live::Phase::Pending || state.phase == live::Phase::SignedIn))
+        live::SignOut();
+    LOGR("RS3 Live: logon task closed");
+    ctx.esp += 8;
+    ctx.eax = 0;
+}
+
+// XOnlineGetServiceInfo. The title tracks service IDs locally.
+// Never supply addresses for Microsoft's retired service endpoints.
+X86_EXTERN_FUNC(__imp__sub_00387826);
+X86_FUNC(sub_00387826) {
+    if (!logon.connected || X86_MEM32(ctx.esp) != 0x1660AE)
+        return __imp__sub_00387826(ctx, base);
+    auto service = X86_MEM32(ctx.esp + 4);
+    auto info = X86_MEM32(ctx.esp + 8);
+    ctx.esp += 12;
+    ctx.eax = kLogonFailed;
+    if (!info || live::Current().phase != live::Phase::SignedIn) return;
+    std::memset(base + info, 0, 12);
+    X86_MEM32(info) = service;
+    ctx.eax = 0;
+}
+
+// XOnlineNotificationSetState carries six stack words including a 64-bit
+// session ID. Bit zero already reflects the in-game Appear Offline option.
+X86_EXTERN_FUNC(__imp__sub_0038791E);
+X86_FUNC(sub_0038791E) {
+    if (!logon.active || !logon.connected || X86_MEM32(ctx.esp) != 0x165E8A)
+        return __imp__sub_0038791E(ctx, base);
+    auto slot = X86_MEM32(ctx.esp + 4);
+    auto flags = X86_MEM32(ctx.esp + 8);
+    ctx.esp += 28;
+    ctx.eax = slot < 4 && base[logon.users() + slot * 0x70 + 12] &&
+              live::Current().phase == live::Phase::SignedIn ? 1 : kLogonFailed;
+    if (ctx.eax == 1) live::NativePresence(flags);
+}
+
+// When community Live is disabled, skip the automatic "Xbox Live sign in" screen ("NOT INITIALIZED", 2026-12-05). 0x352A60 runs after the profile: its
 // Live check (0x306A80, the one XOnline call made, thunk 0x387A14 -> 0x38EA5D) fails with
 // XONLINE_E_NOT_INITIALIZED (the runtime has no XOnline object [0x4C7EF8]), and then the sign-in screen opens when
 // XNetGetEthernetLinkStatus says a cable is in (the runtime always does: system link needs it) and 0xD3E15 returns 1
@@ -104,7 +281,7 @@ X86_FUNC(sub_00409F00) {
 // (0x165530) gets the real answer.
 X86_EXTERN_FUNC(__imp__sub_000D3E15);
 X86_FUNC(sub_000D3E15) {
-    if (X86_MEM32(ctx.esp) == 0x352AC7) {
+    if (X86_MEM32(ctx.esp) == 0x352AC7 && !live::Current().config.enabled) {
         static std::atomic<int> n{0};
         if (n++ < 3) LOGR("rs3: Xbox Live sign-in screen skipped");
         ctx.eax = 2;
@@ -221,4 +398,56 @@ X86_FUNC(sub_00016800) {
                  "copied (the save's list past the level's object count)", ptr, size, ret, fresh, n);
     ctx.eax = fresh;
     ctx.esp += 16;  // the return address and the three arguments (ret 0x0C)
+}
+
+#define MATCH_HOOK(address, words, function) \
+    X86_EXTERN_FUNC(__imp__sub_##address); \
+    X86_FUNC(sub_##address) { \
+        if (!logon.active || !logon.connected) return __imp__sub_##address(ctx, base); \
+        uint32_t args = ctx.esp + 4; \
+        ctx.esp += 4 + (words) * 4; \
+        ctx.eax = match::failure; \
+        match::function(ctx, base, args); \
+    }
+
+MATCH_HOOK(0038785D, 8, SessionCreate)
+MATCH_HOOK(0038786C, 10, SessionUpdate)
+MATCH_HOOK(003878A7, 4, SessionDelete)
+MATCH_HOOK(0038789C, 3, SessionGetInfo)
+MATCH_HOOK(00387908, 3, SearchBufferSize)
+MATCH_HOOK(003878E3, 7, MatchSearch)
+MATCH_HOOK(003878F2, 3, MatchSearchGetResults)
+MATCH_HOOK(003878FD, 4, MatchSearchParse)
+#undef MATCH_HOOK
+
+// The native statistics service dereferences the missing SDK object even
+// when opening Create Match. Keep these requests out of Black Arrow's
+// rankings and let the game handle unavailable stats on its own.
+#define RS3_STAT_UNAVAILABLE(address, words) \
+    X86_FUNC(sub_##address) { \
+        ctx.eax = 0x80150005; \
+        ctx.esp += 4 + 4 * (words); \
+    }
+RS3_STAT_UNAVAILABLE(00387AAD, 4)
+RS3_STAT_UNAVAILABLE(00387AB8, 4)
+RS3_STAT_UNAVAILABLE(00387AD2, 8)
+#undef RS3_STAT_UNAVAILABLE
+
+X86_EXTERN_FUNC(__imp__sub_003A1C75);
+X86_FUNC(sub_003A1C75) {
+    // The third lookup runs after joining. A missing completion leaves the
+    // match manager in its error state and prevents searches after leaving.
+    const auto caller = X86_MEM32(ctx.esp);
+    if (!logon.active || !logon.connected ||
+        (caller != 0x16113C && caller != 0x161206 && caller != 0x16323B))
+        return __imp__sub_003A1C75(ctx, base);
+    match::DirectoryQos(ctx, base);
+}
+
+X86_EXTERN_FUNC(__imp__sub_003A1C91);
+X86_FUNC(sub_003A1C91) {
+    if (!match::directoryQos || X86_MEM32(ctx.esp + 4) != match::directoryQos)
+        return __imp__sub_003A1C91(ctx, base);
+    ctx.esp += 8;
+    ctx.eax = 0;
 }

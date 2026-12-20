@@ -9,7 +9,12 @@ int instance = 0;
 int app::Instance() { return instance; }
 app::Settings& app::Get() { static Settings settings; return settings; }
 std::recursive_mutex& app::UiLock() { static std::recursive_mutex lock; return lock; }
-const app::GameInfo app::kGame = {.title_id = 0x55530037, .network_link = app::SystemLinkRequested()};
+#ifdef TEST_ORIGINAL_RS3
+constexpr uint32_t testTitle = 0x55530013;
+#else
+constexpr uint32_t testTitle = 0x55530037;
+#endif
+const app::GameInfo app::kGame = {.title_id = testTitle, .network_link = app::SystemLinkRequested()};
 
 // Exercise the actual Winsock transport against a silent loopback peer.
 // Keep the receive pump out of this deterministic clock test.

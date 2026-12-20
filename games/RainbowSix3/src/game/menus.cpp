@@ -353,12 +353,12 @@ bool MenusFile(const char* path, std::vector<uint8_t>& data) {
     if (!EndsWith(path, "xboxdynamic.umd")) return false;
     int n = 0;
     ReplaceValue(data, "L_PressStart", StartToEnter, n);
-    ReplaceValue(data, "MainOffline_X", SignInToQuit, n);
-    LOGR("menus: %s, %d texts changed (PRESS ENTER, X Quit)", path, n);
+    if (!app::Get().live_account.enabled) ReplaceValue(data, "MainOffline_X", SignInToQuit, n);
+    LOGR("menus: %s, %d texts changed", path, n);
     return n > 0;
 }
 
-// The main menu's X (Xbox Live's sign in: no network play here) quits the game as the overlay's Quit Game does
+// Only repurpose the main menu sign-in button as Quit when community Live is disabled.
 // (user, 2026-12-14). movement.cpp's pad hook, every port
 namespace {
 std::atomic<bool> g_main_page{false};
@@ -367,7 +367,7 @@ std::atomic<bool> g_main_page{false};
 void MainMenuQuitPad(int port, input::Pad& p) {
     static bool held[4] = {};
     bool& was = held[port & 3];
-    if (!g_main_page || app::MenuOpen()) {
+    if (!g_main_page || app::MenuOpen() || app::Get().live_account.enabled) {
         was = p.analog[2] > 30;
         return;
     }
@@ -405,8 +405,8 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     std::vector<Row> rows = ListRows(base, page);
     // The main menu's Xbox Live greyed, as the game greys System Link with no network cable (GameInfo::network_link
     // false; 0x18F7E4 clears B_SystemLink's enabled bit and tells its owner, [[button + 0x28]] + 0x20; measured: it
-    // leaves B_Live enabled and refuses it only once picked). Keep Live disabled even with System Link enabled.
-    if (g_main_page)
+    // leaves B_Live enabled and refuses it only once picked). Keep Live separate from System Link.
+    if (g_main_page && !app::Get().live_account.enabled)
         for (const Item& it : items) {
             uint32_t b = it.button;
             if (!(X86_MEM8(b + kState) & kEnabled) || std::strcmp(Name(base, b, 4), "B_Live") != 0) continue;

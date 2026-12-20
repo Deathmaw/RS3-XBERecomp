@@ -108,6 +108,17 @@ class NativeTests(unittest.TestCase):
             self.db.request("matches/delete", a[1] + sid)
             self.call(a, "stat-write", snapshot, 403)
 
+    def test_rs3_does_not_qualify_for_black_arrow_stats(self):
+        a = self.Alpha
+        info = accounts.LISTING.pack(1, 3, 0, 0, 0, 3, *([0] * 16), b"")
+        status, sid = self.db.request("matches/rs3/create", a[1] + info)
+        self.assertEqual(status, 200)
+        snapshot = HEADER.pack(a[0], 1, 2) + encode(23, (1, 1)) + encode(24, (1, 1))
+        self.call(a, "stat-write", snapshot, 403)
+        with closing(sqlite3.connect(self.db.path)) as db, db:
+            db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, a[0], 1, 3, 1))
+        self.call(a, "stat-write", snapshot, 403)
+
     def test_squad_profile(self):
         a, b = self.Alpha, self.Bravo
         profile = b"Red Team\nRED\nTogether\nReady to play\nexample.org\n2"

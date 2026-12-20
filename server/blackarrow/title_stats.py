@@ -105,7 +105,7 @@ def request(db, action, me, body, now, owner):
             sid, count = struct.unpack("<8sI", body)
             if not 1 <= count <= 10000:
                 return 400, ""
-            member = db.execute("""SELECT p.mode FROM participation p JOIN matches m ON m.id=p.match
+            member = db.execute("""SELECT p.mode FROM participation p JOIN matches m ON m.id=p.match AND substr(m.id,1,1)=x'80'
                                    WHERE p.player=? AND p.match=? AND m.expires>?""", (me, sid, now)).fetchone()
             if not member or (member[0] in TEAM_MODES) != (action == "team-win"):
                 return 403, ""
@@ -197,7 +197,7 @@ def request(db, action, me, body, now, owner):
                 return 403, ""
             online = {row[1] for row in changes} - set(SOLO)
             if online:
-                listing = db.execute("SELECT info FROM matches WHERE owner=? AND expires>?",
+                listing = db.execute("SELECT info FROM matches WHERE owner=? AND expires>? AND substr(id,1,1)=x'80'",
                                      (owner, now)).fetchone()
                 mode, dedicated = struct.unpack_from("<II", listing[0], 20) if listing else (None, None)
                 # The title reports dedicated uptime even before anyone joins.
@@ -207,7 +207,7 @@ def request(db, action, me, body, now, owner):
                         return 403, ""
                 elif mode in (3, 5) and dedicated == 0 and online.issubset((1, 2, 3)):
                     pass  # Live co-op can start with only the host.
-                elif not db.execute("""SELECT 1 FROM participation p JOIN matches m ON m.id=p.match
+                elif not db.execute("""SELECT 1 FROM participation p JOIN matches m ON m.id=p.match AND substr(m.id,1,1)=x'80'
                                        WHERE player=? AND m.expires>?""", (me, now)).fetchone():
                     return 403, ""
             db.executemany("INSERT OR REPLACE INTO title_stats VALUES(?,?,?,?,?,?)", changes)

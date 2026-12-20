@@ -10,6 +10,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include "app/app.h"
 #include "app/live.h"
 
 #pragma comment(lib, "winhttp.lib")
@@ -216,7 +217,8 @@ static std::future<MatchReply> ServiceRequest(std::wstring path, std::string pay
 }
 
 std::future<MatchReply> MatchRequest(std::wstring action, std::string payload) {
-    return ServiceRequest(L"/v1/matches/" + action, std::move(payload));
+    const auto prefix = app::kGame.title_id == 0x55530013 ? L"/v1/matches/rs3/" : L"/v1/matches/";
+    return ServiceRequest(prefix + action, std::move(payload));
 }
 
 std::future<MatchReply> CommunityRequest(std::wstring action, std::string payload) {

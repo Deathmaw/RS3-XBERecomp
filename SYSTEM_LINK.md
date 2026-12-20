@@ -9,7 +9,13 @@
 
 To roll back, close both games, restore both original files and remove the added batch file. Let the original launcher rebuild the local game code. Your settings and profiles are separate from the patch.
 
-The patch covers Black Arrow only. The source also contains an unverified opt-in path for Rainbow Six 3. Xbox Live remains disabled. The original v0.9 executables ignore the environment variable.
+The released v0.9 patch covers Black Arrow only. The original v0.9 executables ignore the environment variable.
+
+### Original Rainbow Six 3 in the development build
+
+Launch **6 - Play Rainbow Six 3.bat** in the development package or run `games/RainbowSix3/run_network.bat` after building from source. The script sets `RS3_SYSTEM_LINK=1` for this launch. The account service is optional. If you want to skip the automatic sign-in screen, disable Xbox Live in F10.
+
+From the main menu, choose **System Link**. Press **Y** to create a game, accept the settings and select a map. On the second PC, refresh with **X** and press **A** to join. Both players press **X** to ready up. Sharpshooter on Chemical Plant has been tested between two local instances. Physical LAN testing remains outstanding.
 
 ### Building the patch
 
@@ -49,6 +55,9 @@ From an x64 Visual Studio Developer Command Prompt at the repository root, run
 if not exist build mkdir build
 cl /nologo /std:c++20 /EHsc /D_CRT_SECURE_NO_WARNINGS /Itests/system-link /Iruntime tests/system-link/smoke.cpp /Fobuild\smoke.obj /Febuild\smoke.exe ws2_32.lib
 build\smoke.exe
+rem Repeat for Rainbow Six 3
+cl /nologo /std:c++20 /EHsc /DTEST_ORIGINAL_RS3 /D_CRT_SECURE_NO_WARNINGS /Itests/system-link /Iruntime tests/system-link/smoke.cpp /Fobuild\rssmoke.obj /Febuild\rssmoke.exe ws2_32.lib
+build\rssmoke.exe
 ```
 
 The test compiles the runtime's XNet code with stand-ins for guest memory and kernel calls. It exchanges a synthetic discovery packet and reply with a second Winsock endpoint. It does not exercise guest code or menu navigation.
@@ -71,7 +80,7 @@ Keep disc images in the ignored `isos/` directory and derived files under the ig
 
 For an automatic discovery test leave `join_ip` empty. Launch the standalone build outside any folder containing `RS3Launcher.exe`. When the launcher exists one level above the game, the runtime shares the parent folder's settings and compiler. Turn off Pause On Focus Loss if you switch away from a running lobby.
 
-Compare `logs/rs3ba.log` from the same attempt on both PCs. Check the selected LAN address, the calculated subnet broadcast and the bind on UDP 1002. The first eight discovery sends and receives and every sixtieth thereafter are logged without packet contents. TX with error 0 means Windows accepted a datagram. RX from the other PC confirms it reached the game. The same-PC instance test uses a separate loopback path.
+Compare `logs/rs3.log` for Rainbow Six 3 or `logs/rs3ba.log` for Black Arrow from the same attempt on both PCs. Check the selected LAN address, the calculated subnet broadcast and the bind on UDP 1002. The first eight discovery sends and receives and every sixtieth thereafter are logged without packet contents. TX with error 0 means Windows accepted a datagram. RX from the other PC confirms it reached the game. The same-PC instance test uses a separate loopback path.
 
 ### Rehosting regression check
 

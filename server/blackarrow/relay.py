@@ -52,13 +52,15 @@ class Relay:
         self.stopped = threading.Event()
         self.last_poll = time.monotonic()
 
-    def grant(self, data):
+    def grant(self, data, rs3=False):
         token, sid = data[:64], data[64:]
         direct = len(sid) == 10 and sid[8:] == b"D1"
         if direct:
             sid = sid[:8]
         if len(sid) != 8:
             return 400, b""
+        if sid[0] != (0x81 if rs3 else 0x80):
+            return 404, b""
         owner = hashlib.sha256(token).digest()
         with closing(sqlite3.connect(self.path)) as db, self.lock:
             now = int(time.time())

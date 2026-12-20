@@ -1,6 +1,17 @@
 # Community sign-in for Rainbow Six 3
 
-The shared Windows runtime has an **Xbox Live** tab in F10. Black Arrow can use the account at startup, from the main menu and from Multiplayer > Xbox Live. Rainbow Six 3 shares the account controls. Its original in-game Live screens are still disabled.
+The two games share **F10 > Xbox Live**, one account server, and credentials saved for the selected server and gamertag. Restart the updated Python backend before using the original Rainbow Six 3. Existing Black Arrow accounts work without registration or a server change.
+
+## Original Rainbow Six 3
+
+1. In the development package run **6 - Play Rainbow Six 3.bat**. For a source build, use `games/RainbowSix3/run_network.bat`. A first launch may ask you to create a local Xbox game profile. That profile is separate from your community account.
+2. With Live enabled, press Start to sign in. Use **X** on the main menu to sign out or reconnect. With Live disabled, X keeps its offline Quit action.
+3. Choose **Xbox Live > Create Match** on the host. Choose **Quick Match** or **OptiMatch** on the second PC with a different gamertag. Confirm the network warning if displayed. Select **OK** to play without statistics. Press **X** to ready up in the lobby.
+4. For LAN games choose **System Link** on the main menu. See [System Link instructions](SYSTEM_LINK.md). No Python service is required for LAN games.
+
+The original title uses `/v1/matches/rs3/` on the same server. Black Arrow keeps its existing matchmaking URLs. The games have separate listings and route admission. Both use the direct UDP and relay settings described below. A shared account does not enable cross-title play.
+
+Verified on one PC with two instances using Sharpshooter on Chemical Plant. Both Live searches, joining, leaving and rejoining worked. Rainbow Six 3's native statistics, friends, downloads and dedicated server workflow are outside this milestone. The Black Arrow feature notes below apply to Black Arrow unless stated otherwise.
 
 This is an independent development service. Use a new password unique to this service. Never enter Microsoft or Xbox credentials.
 

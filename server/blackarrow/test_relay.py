@@ -119,6 +119,21 @@ class RelayTests(unittest.TestCase):
         status, data = self.relay.grant(self.player + self.sid + b"D1")
         self.assertEqual((status, len(data)), (200, 33))
 
+    def test_shared_account_separate_games(self):
+        request = self.db.request
+        filters = accounts.FILTERS.pack(0, 0, 0, 0, 16, *([accounts.ANY] * 4))
+        info = accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b"")
+        rs3 = request("matches/rs3/create", self.player + info)[1]
+        for title, own, other, owner in (("", self.sid, rs3, self.host),
+                                         ("rs3/", rs3, self.sid, self.player)):
+            code, rows = request("matches/" + title + "search", self.other + filters)
+            self.assertEqual((code, rows[:8], len(rows)), (200, own, 196))
+            self.assertEqual(request("matches/" + title + "heartbeat", owner + own)[0], 200)
+            self.assertEqual(self.relay.grant(owner + own, rs3=bool(title))[0], 200)
+            self.assertEqual(self.relay.grant(self.other + other, rs3=bool(title))[0], 404)
+            wrong = "" if title else "rs3/"
+            self.assertEqual(request("matches/" + wrong + "delete", owner + own)[0], 404)
+
     def test_guest_host_and_join(self):
         request = self.db.request
         visitor = request("guest", b"Visitor")[1].split()[1].encode()

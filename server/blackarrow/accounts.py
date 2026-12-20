@@ -154,6 +154,10 @@ def accepts(info, query):
 
 
 def match_request(db, action, data, now):
+    # Reserve one byte in the opaque session ID for the game. Keep the
+    # original prefix and API for existing Black Arrow installations.
+    game = b"\x81" if action.startswith("rs3/") else b"\x80"
+    action = action.removeprefix("rs3/")
     token, body = data[:64], data[64:]
     if not re.fullmatch(rb"[0-9a-f]{64}", token):
         return 401, ""
@@ -169,8 +173,8 @@ def match_request(db, action, data, now):
         results = []
         for sid, info, tag in db.execute(
                 "SELECT m.id,m.info,a.tag FROM matches m JOIN sessions s ON s.digest=m.owner "
-                "JOIN accounts a ON a.id=s.account WHERE m.owner<>? AND s.expires>? "
-                "ORDER BY m.expires DESC,m.id", (owner, now)):
+                "JOIN accounts a ON a.id=s.account WHERE m.owner<>? AND s.expires>? AND substr(m.id,1,1)=? "
+                "ORDER BY m.expires DESC,m.id", (owner, now, game)):
             if accepts(info, filters):
                 results.append(sid + info + tag.encode("utf-16le").ljust(34, b"\0"))
                 if len(results) == 30:
@@ -180,7 +184,7 @@ def match_request(db, action, data, now):
         return 404, ""
     if action != "create":
         sid, body = body[:8], body[8:]
-        if not db.execute("SELECT 1 FROM matches WHERE id=? AND owner=?", (sid, owner)).fetchone():
+        if sid[:1] != game or not db.execute("SELECT 1 FROM matches WHERE id=? AND owner=?", (sid, owner)).fetchone():
             return 404, ""
         if action in ("delete", "heartbeat"):
             if body:
@@ -205,11 +209,11 @@ def match_request(db, action, data, now):
         # A restarted dedicated host signs in with a fresh session. Retire
         # its previous dedicated listing before publishing the replacement.
         if values[6] == 1:
-            db.execute("""DELETE FROM matches WHERE substr(info,25,4)=?
+            db.execute("""DELETE FROM matches WHERE substr(id,1,1)=? AND substr(info,25,4)=?
                           AND owner IN (SELECT digest FROM sessions WHERE account=(
                               SELECT account FROM sessions WHERE digest=?))""",
-                       (struct.pack("<I", 1), owner))
-        sid = b"\x80" + secrets.token_bytes(7)
+                       (game, struct.pack("<I", 1), owner))
+        sid = game + secrets.token_bytes(7)
     db.execute("INSERT INTO matches VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET "
                "id=excluded.id,info=excluded.info,expires=excluded.expires", (sid, owner, body, now + LEASE))
     return 200, sid
@@ -259,8 +263,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400)
         if not self.path.startswith("/v1/"):
             return self.reply(404)
-        action = self.path[4:]
-        self.event = EVENTS.get(action, "Unknown request")
+        rs3 = self.path.startswith("/v1/matches/rs3/")
+        action = self.path[4:].replace("matches/rs3/", "matches/", 1) if rs3 else self.path[4:]
+        self.event = ("RS3 " if rs3 else "") + EVENTS.get(action, "Unknown request")
         if action == "register":
             self.event = "Registration"
 
@@ -283,8 +288,8 @@ class Handler(BaseHTTPRequestHandler):
                         self.actor = row[0]
                         if action == "community/presence":
                             self.quiet = bool(row[1]) and row[1].encode() == data[64:]
-                if self.path == "/v1/matches/route" and hasattr(self.server, "relay"):
-                    status, body = self.server.relay.grant(data)
+                if action == "matches/route" and hasattr(self.server, "relay"):
+                    status, body = self.server.relay.grant(data, rs3=rs3)
                 else:
                     status, body = self.server.accounts.request(self.path[4:], data)
             except sqlite3.Error:

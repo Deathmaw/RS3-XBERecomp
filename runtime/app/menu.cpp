@@ -810,9 +810,9 @@ void DrawLive() {
     Toggle("Appear offline", g_draft.live_offline, "Apply to hide your presence from friends. Public games stay listed.");
     if (state.profile_offline) ImGui::TextWrapped("Appear Offline is enabled in the game profile.");
     auto& c = g_draft.live_account;
-    Toggle("Enable community Xbox Live", c.enabled, "Use the original Black Arrow sign-in screen. Restart to refresh menu labels.");
-    ImGui::TextWrapped("Shared across both games. In-game sign-in currently supports Black Arrow.");
-    ImGui::TextWrapped("Restart Black Arrow after first enabling Live to refresh menu labels.");
+    Toggle("Enable community Xbox Live", c.enabled, "Use the game's original sign-in screen. Restart to refresh menu labels.");
+    ImGui::TextWrapped("Both games share the server, gamertag and saved credentials.");
+    ImGui::TextWrapped("Restart the game after first enabling Live to refresh menu labels.");
     char server[193], tag[16];
     std::snprintf(server, sizeof server, "%s", c.server.c_str());
     std::snprintf(tag, sizeof tag, "%s", c.gamertag.c_str());
