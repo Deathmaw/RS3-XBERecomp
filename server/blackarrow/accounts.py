@@ -228,6 +228,21 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Do not log request bodies, headers or URLs.
 
+    def do_GET(self):
+        # No account or lobby data. A new ID means all old relay grants
+        # were invalidated, even if the outage fell between two probes.
+        if self.path != "/v1/health":
+            self.send_error(404)
+            return
+        relay = getattr(self.server, "relay", None)
+        ready = relay and relay.thread.is_alive() and time.monotonic() - relay.last_poll < 10
+        payload = self.server.run_id if ready else b""
+        self.send_response(200 if ready else 503)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_POST(self):
         self.actor = "-"
         self.details = ""
@@ -323,6 +338,7 @@ class AccountServer(ThreadingHTTPServer):
 def server(path, port):
     accounts = Accounts(path)
     http = AccountServer(("127.0.0.1", port), Handler)
+    http.run_id = secrets.token_hex(16).encode("ascii")
     http.accounts = accounts
     http.slots = threading.BoundedSemaphore(4)
     return http
@@ -330,12 +346,25 @@ def server(path, port):
 
 if __name__ == "__main__":
     activity.configure()
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--db", type=Path, default=Path(__file__).with_name("accounts.sqlite3"))
     parser.add_argument("--port", type=int, default=30741)
     parser.add_argument("--udp-bind", default="127.0.0.1")
     parser.add_argument("--udp-port", type=int, help="UDP port, defaults to HTTP port")
+    parser.add_argument("--watch", action="store_true", help="Restart the local service after crashes or freezes")
     args = parser.parse_args()
+    if args.watch:
+        import sys
+        from dedicated import watch_backend
+        if not 1 <= args.port <= 65535:
+            parser.error("--watch requires a fixed port")
+        try:
+            watch_backend(Path(__file__).resolve(), [a for a in sys.argv[1:] if a != "--watch"], args.port)
+        except KeyboardInterrupt:
+            pass
+        except OSError as error:
+            parser.error(str(error))
+        raise SystemExit(0)
     with server(args.db, args.port) as http, Relay(args.db, (args.udp_bind, args.udp_port or http.server_port)) as relay:
         # Live relay grants are process-local. A restart invalidates old rooms.
         with closing(sqlite3.connect(args.db)) as db, db:

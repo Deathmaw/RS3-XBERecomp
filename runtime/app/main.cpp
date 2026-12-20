@@ -51,6 +51,7 @@ bool g_apply_posted = false;  // a display apply is waiting in the queue or runn
 
 // A supervised dedicated process must terminate after writing diagnostics.
 bool supervised = false;
+volatile LONG* dedicatedCounters = nullptr;
 
 // crash dump in CrashDumps beside the exe
 LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
@@ -240,6 +241,12 @@ std::filesystem::path ExeDir() {
     return std::filesystem::path(p).parent_path();
 }
 
+bool Supervised() { return supervised; }
+
+void DedicatedPulse(bool confirmed) {
+    if (dedicatedCounters) InterlockedIncrement(dedicatedCounters + (confirmed ? 1 : 0));
+}
+
 std::filesystem::path SharedDir() {
     static const std::filesystem::path dir = [] {
         auto exe = ExeDir();
@@ -315,6 +322,15 @@ void Pace() {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (GetEnvironmentVariableW(L"RS3_DEDICATED_WATCH", nullptr, 0)) {
         app::supervised = true;
+        // Private to this child and its supervisor. Keep the view for the
+        // process lifetime. A suspended game cannot advance either counter.
+        auto name = L"Local\\RS3Dedicated-" + std::to_wstring(GetCurrentProcessId());
+        HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 8, name.c_str());
+        if (mapping) {
+            app::dedicatedCounters = static_cast<volatile LONG*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 8));
+            CloseHandle(mapping);
+        }
+        if (!app::dedicatedCounters) return 1;
         SetEnvironmentVariableW(L"RS3_DEDICATED_WATCH", nullptr); // don't supervise a reboot to the menus
         SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     }

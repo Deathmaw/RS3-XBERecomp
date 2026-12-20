@@ -6,7 +6,7 @@ This is an independent development service. Use a new password unique to this se
 
 ## Test locally
 
-1. Start the service with `python -B server/blackarrow/accounts.py` from the checkout. Use Python 3.11 or later with SQLite and hashlib.scrypt. Leave the console open.
+1. Start the service with `python -B server/blackarrow/accounts.py --watch` from the checkout. Use Python 3.11 or later with SQLite and hashlib.scrypt. Leave the console open.
 2. Start Black Arrow and open **F10 > Xbox Live**. Keep the default local server. Choose a gamertag of 3 to 15 ASCII letters, numbers or underscores beginning with a letter.
 3. To play without a password, enable **Play as guest** and choose **Sign in as guest**. To save your progress, leave guest mode off and choose **Create account** with a password of 10 to 128 characters. For an existing account use **Sign in**. A blank password reuses a saved login. Wait for the signed-in status.
 4. Restart Black Arrow after first enabling Live so it reloads its menu text. Press Start. If prompted, select the account. Alternatively use X on the main menu. A successful login changes X to Sign Out and opens the Xbox Live menu under Multiplayer.
@@ -75,11 +75,17 @@ Use a separate game folder, a saved account and the same Windows user for setup 
 
 Use the same `--instance 2` suffix on both commands if the game was launched with that switch. Use one dedicated host per gamertag. A new dedicated listing replaces the previous dedicated listing for that account. Guest hosting across restarts remains unverified.
 
-**Automatic recovery** is enabled by `watch` and by **5 - Start dedicated host.bat** in the local test build. Leave the supervisor terminal open. To start once without recovery use `start` instead of `watch`.
+#### Automatic recovery
 
-- A nonzero exit restarts Black Arrow from the saved configuration after 5, 10 or 20 seconds. Four failures in a rolling ten-minute window stop recovery. Inspect the terminal, game logs and CrashDumps before restarting. The supervised process skips the interactive crash-report prompt.
-- Shut down with **B** and confirm in the server controls. A normal exit stops recovery. Ctrl+C in the supervisor cancels monitoring or a pending retry.
-- After a crash the host creates a fresh lobby. Rejoin via Quick Match. The interrupted match is lost. This only monitors process exits. It cannot detect a frozen game, repair sign-in failures or restart the Python service. A logged-in Windows desktop is still required.
+Use the updated backend, supervisor and game together. Leave both supervisor terminals open. A logged-in Windows desktop is required.
+
+- **1 - Start account server.bat** runs `accounts.py --watch`. This starts a local service child and restarts it after an abnormal exit or 45 seconds without a healthy response. The supervisor checks the HTTP endpoint and the UDP relay loop. Ctrl+C stops local supervision. Omit `--watch` when a separate service manager handles the backend.
+- **5 - Start dedicated host.bat** uses `dedicated.py watch`. The supervisor checks the selected Live origin every five seconds. It waits for the backend before launching, including at first startup. The game reuses the saved Windows credential. A new backend run ID means the previous rooms have gone, so the supervisor starts Black Arrow again and waits for confirmation that the lobby was published. A brief interruption with the same backend and a healthy lobby does not require a restart.
+- The game reports title-thread progress separately from successful listing requests. Allow two minutes for initial publication. After publication, recovery starts after 45 seconds without game progress or 85 seconds without a listing acknowledgement while the backend is reachable. Supervised games keep running in the background regardless of the focus-pause preference.
+- Each supervisor retries failures after 5, 10 and 20 seconds. A fourth failure in ten minutes stops that supervisor. Backend replacements do not count as host crashes. Check the terminals, game logs and CrashDumps. Supervised games skip the interactive crash-report prompt.
+- To shut down, press **B** and confirm in the server controls. A normal game exit stops host recovery. Ctrl+C in the host supervisor cancels monitoring. Use `start` instead of `watch` for a one-time launch. Players must rejoin a replacement lobby through Quick Match. An interrupted round cannot resume.
+
+For a remote backend, expose uncached `GET /v1/health` through the same HTTPS origin as the Live API. This returns a random ID for the running service when its relay loop is responsive. It carries no account information. Check the database and external UDP connectivity separately. Run backend supervision on the backend machine.
 
 Two local clients verified Team Survival by elimination and Total Conquest and Retrieval by sudden-death tiebreaks. In separate objective tests on Plaza, Green won each game 1-0 with zero kills. The tests used temporary positioning controls and the game's normal interactions. Larger teams still need testing.
 
@@ -115,11 +121,13 @@ The endpoints under `/v1/matches/` take a 64-byte ASCII account session token fo
 
 ## Gameplay relay
 
+The build does not use UPnP or change router settings. Players and dedicated games initiate outbound connections. For Internet play, the machine serving HTTPS and the UDP relay needs inbound reachability. If it is behind NAT, configure forwarding there. System Link remains LAN-only.
+
 Local testing uses TCP and UDP on 127.0.0.1 port 30741. Start the updated service before either game. The default configuration only serves clients on this computer. For the two-window development build, start the account service and both Black Arrow launchers, then configure a different account in each F10 menu. The numbered launchers bind each game to a distinct loopback address. For a remote relay, run the regular game executable without an instance argument on each PC. The second local client has a separate settings file under `SecondClient/BlackArrow`.
 
 For a remote test, the clients need a trusted HTTPS account server with an IPv4 address. The relay must be reachable over UDP on the same IPv4 address and external port as the HTTPS endpoint. For example, with an HTTPS reverse proxy on 443 forwarding to the loopback HTTP service on 30741, forward UDP 443 to a UDP listener on 30741 on that same server. Set `--udp-bind` to the relay interface IPv4 address and optionally `--udp-port` to change the internal UDP port. An HTTP-only proxy does not forward game traffic. Keep this experimental service on a trusted test network. Cross-network operation has not been verified.
 
-After publication or the first join packet, `POST /v1/matches/route` takes the session token and eight-byte listing ID. It returns a one-byte slot and a fresh 32-byte relay key. Only the host can use slot 1. Clients register outbound UDP mappings for game ports 1000 and 1010. The relay accepts authenticated traffic between the host and members of the same match. It checks direction and sequence numbers and signs each forwarded datagram with the recipient's key. Game payloads are **not encrypted**. Restarting the service clears live routes. Rehost after a restart.
+After publication or the first join packet, `POST /v1/matches/route` takes the session token and eight-byte listing ID. It returns a one-byte slot and a fresh 32-byte relay key. Only the host can use slot 1. Clients register outbound UDP mappings for game ports 1000 and 1010. The relay accepts authenticated traffic between the host and members of the same match. It checks direction and sequence numbers and signs each forwarded datagram with the recipient's key. Game payloads are **not encrypted**. Restarting the service clears live routes. Supervised dedicated hosts republish automatically. Other hosts must rehost manually.
 
 ## Verification
 

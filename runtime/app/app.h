@@ -131,6 +131,9 @@ float Narrow();
 // hud_width 16:9 on a wider frame
 float HudExtent();
 
+// Only supervised dedicated hosts report game-loop and listing progress.
+bool Supervised();
+void DedicatedPulse(bool confirmed);
 std::filesystem::path ExeDir();
 // the launcher's folder when GameInfo::launcher is in the folder above this exe, else ExeDir: the compiler and the
 // settings file

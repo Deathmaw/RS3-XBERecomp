@@ -392,6 +392,7 @@ uint32_t Poll(Task& t) {
         } else if (size == 8) {
             std::memcpy(&hosted, response.data.data(), 8);
             if (t.op == Operation::Create) xnet::HostLive(hosted);
+            app::DedicatedPulse(true);
             nextBeat = std::chrono::steady_clock::now() + std::chrono::seconds(25);
             t.status = 1;
         }
@@ -405,9 +406,24 @@ uint32_t Poll(Task& t) {
 }
 
 void Heartbeat() {
-    if (!hosted || std::chrono::steady_clock::now() < nextBeat) return;
-    nextBeat = std::chrono::steady_clock::now() + std::chrono::seconds(25);
-    live::MatchRequest(L"heartbeat", Bytes(&hosted, 8));
+    using namespace std::chrono;
+    static std::future<live::MatchReply> pending;
+    static uint64_t pendingRoom = 0;
+    if (app::Supervised()) {
+        // This runs on the title thread, independently of the HTTP workers.
+        app::DedicatedPulse(false);
+        if (pending.valid() && pending.wait_for(seconds(0)) == std::future_status::ready) {
+            auto result = pending.get();
+            if (hosted && hosted == pendingRoom && result.status == 200) app::DedicatedPulse(true);
+        }
+    }
+    if (!hosted || steady_clock::now() < nextBeat) return;
+    nextBeat = steady_clock::now() + seconds(25);
+    auto request = live::MatchRequest(L"heartbeat", Bytes(&hosted, 8));
+    if (app::Supervised()) {
+        pendingRoom = hosted;
+        pending = std::move(request);
+    }
 }
 
 uint32_t Publish(uint8_t* base, uint32_t args, bool update) {

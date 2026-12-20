@@ -46,6 +46,7 @@ class Relay:
         self.volume = 0
         self.report_at = time.monotonic() + 15
         self.stopped = threading.Event()
+        self.last_poll = time.monotonic()
 
     def grant(self, data):
         token, sid = data[:64], data[64:]
@@ -159,6 +160,7 @@ class Relay:
     def run(self):
         cleanup = time.monotonic()
         while not self.stopped.is_set():
+            self.last_poll = time.monotonic()
             if time.monotonic() >= cleanup:
                 try:
                     self.expire()

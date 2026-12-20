@@ -153,6 +153,27 @@ class AccountTests(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
+    def test_health(self):
+        from dedicated import health
+        from relay import Relay
+        previous = None
+        for _ in range(2):
+            with accounts.server(self.path, 0) as server:
+                url = f"http://127.0.0.1:{server.server_port}"
+                worker = threading.Thread(target=server.serve_forever)
+                worker.start()
+                try:
+                    self.assertIsNone(health(url))
+                    with Relay(self.path, ("127.0.0.1", 0)) as relay:
+                        server.relay = relay
+                        self.assertEqual(health(url), server.run_id)
+                        self.assertNotEqual(server.run_id, previous)
+                        previous = server.run_id
+                    self.assertIsNone(health(url))
+                finally:
+                    server.shutdown()
+                    worker.join()
+
     def test_dedicated_replacement(self):
         request = self.db.request
         def login():

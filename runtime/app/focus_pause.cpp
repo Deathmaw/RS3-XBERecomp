@@ -22,7 +22,7 @@ constexpr DWORD kPollMs = 20;
 
 // a hidden window (behind the splash, or a handover) never pauses: it opens from the game thread
 bool ShouldPause() {
-    if (!Get().pause_on_focus_loss) return false;
+    if (Supervised() || !Get().pause_on_focus_loss) return false;
     HWND hwnd = static_cast<HWND>(Window());
     if (!hwnd || !IsWindowVisible(hwnd)) return false;
     return GetForegroundWindow() != hwnd || IsIconic(hwnd);
