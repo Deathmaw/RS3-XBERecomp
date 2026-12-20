@@ -7,10 +7,14 @@ This is an independent development service. Use a new password unique to this se
 ## Test locally
 
 1. Start the service with `python -B server/blackarrow/accounts.py` from the checkout. Use Python 3.11 or later with SQLite and hashlib.scrypt. Leave the console open.
-2. Start Black Arrow and open **F10 > Xbox Live**. Keep the default local server. Choose a gamertag of 3 to 15 ASCII letters, numbers or underscores beginning with a letter. Enter a password of 10 to 128 UTF-8 bytes.
-3. Choose **Create account** once. For an existing account use **Sign in**. Both actions enable Live and save the server and tag. Wait for the signed-in status.
+2. Start Black Arrow and open **F10 > Xbox Live**. Keep the default local server. Choose a gamertag of 3 to 15 ASCII letters, numbers or underscores beginning with a letter.
+3. To play without a password, enable **Play as guest** and choose **Sign in as guest**. To save your progress, leave guest mode off and choose **Create account** with a password of 10 to 128 characters. For an existing account use **Sign in**. A blank password reuses a saved login. Wait for the signed-in status.
 4. Restart Black Arrow after first enabling Live so it reloads its menu text. Press Start. If prompted, select the account. Alternatively use X on the main menu. A successful login changes X to Sign Out and opens the Xbox Live menu under Multiplayer.
 5. To sign out, use X and confirm on the main menu. **Forget password** in F10 signs out and removes the Windows credential for the applied server and tag. Disable Live and click Apply to skip sign-in on future launches.
+
+Guest mode saves the preference as `guest` under `[xbox_live]`. Guests can host, join and browse rankings. A guest cannot use a registered or currently occupied name. Signing out releases the name. After a disconnect allow two minutes from the last refresh. Guest sessions leave no player stats, friends or squad membership on the server. Server activity logs can include the guest name. Local game saves are separate. To keep the name, sign out, turn guest mode off and register it. Earlier guest matches do not transfer.
+
+The service counts Unicode code points. Most accented letters and single emoji count as one character. Combined sequences can count as several. Existing passwords accepted under the earlier byte limit still work.
 
 The launcher layout keeps one `settings.toml` beside `RS3Launcher.exe`, one level above each game. Standalone executables use their own directory. Close the other game before editing settings. A running game reads the file at startup.
 
@@ -28,7 +32,7 @@ The password stays in Windows Credential Manager under the current Windows user,
 
 The default database is `server/blackarrow/accounts.sqlite3`. Keep it across upgrades. Use `--db` and `--port` to isolate test instances. Registration reserves a case-insensitive tag and a stable 64-bit ID. SQLite stores a salted scrypt verifier and hashes of opaque sessions. Sessions expire after 30 minutes of inactivity. The client refreshes every ten minutes. Explicit sign-out requests revocation. Exiting the game can leave a session until expiry.
 
-POST `/v1/register` and `/v1/login` take the gamertag, a newline and the password. Successful responses contain the hexadecimal ID, session token and original gamertag separated by spaces. POST `/v1/refresh` and `/v1/logout` take the session token alone. Keep request and response bodies out of logs.
+POST `/v1/guest` takes only the gamertag. POST `/v1/register` and `/v1/login` take the gamertag, a newline and the password. Successful responses contain the hexadecimal ID, session token and original gamertag separated by spaces. POST `/v1/refresh` and `/v1/logout` take the session token alone. Keep request and response bodies out of logs.
 
 Black Arrow enumerates the configured tag locally. The native logon task reports a connection only after server authentication. System Link keeps its separate LAN browser and transport.
 
@@ -41,12 +45,15 @@ Restart the updated Python service to add the tables to the existing database. S
 - **Friends** shows accepted friends, their presence and incoming or outgoing requests. Accept, decline and remove use the community account. Only accepted friends see presence.
 - **Inbox** shows the newest 25 messages. Select a sender to read the message. The server stores messages as plain text.
 - **Players** uses the current game's recent players. When empty, the list loads up to 30 players from shared Live sessions at sign-in.
-- **My Squad** shows the squad and member list. Each account can belong to one squad.
-- **Statistics** uses the title's own stat views and player breakdowns. The service saves numeric snapshots for co-op and adversarial play including kills and deaths. Lifetime, ISO week and calendar month use UTC. Rankings use submitted rating, then adversarial kills and gamertag. Only accounts with data appear. The service accepts a player's own snapshot during an active listing with shared relay traffic. Repeating a snapshot replaces it. The game submits client-reported results. The service does not independently simulate or verify combat.
+- **My Squad** shows the squad and member list. Each saved account can belong to one squad. Open **My Squad** without a membership, use the on-screen keyboard to enter a 3 to 15 character name and select **Accept** on the creation form. Sign out and back in to refresh membership. The service saves the name and captain. Custom tags, logos and other profile fields are not saved.
+- **Statistics** uses the title's own stat views and player breakdowns. The service accepts the game's numeric snapshots for co-op (views 1-3), adversarial (4-6), dedicated (7-9) and single player (10-49, four categories per map). Lifetime, ISO week and calendar month use UTC. Rankings use submitted rating, then adversarial kills and gamertag. Only accounts with data appear. Saved accounts can submit their own single-player snapshots while signed in. Multiplayer submissions require an active listing with shared relay traffic. The single-player and dedicated screens were checked with sample records. Automatic uploads from completed runs still need verification. Repeating a snapshot replaces it. The game submits client-reported results. The service does not independently simulate or verify combat.
 - Highlight **Statistics** on the Xbox Live main menu and press **X** for your lifetime adversarial rank, Elo, kills, deaths and rounds won. Press **A** on Statistics for the original leaderboards. The original Survival board displays whole-number Elo. Ranking uses the full rating.
 - Survival wins come from the player's replicated scoreboard. The service keeps the highest reported win count per account and lobby and sums those counts across lobbies. Repeated reads of the same count cannot add wins. A counter reset within the same listing can undercount later wins. Team Survival, Total Conquest and Retrieval use the replicated winning side and both teams' scores. Each winning player receives one credit per listing and scored round, including after a respawn. The server ignores duplicate reports. If the game resets the team scores without creating a new listing, round numbers can repeat and later wins can be missed.
 
-Two local clients verified Team Survival by elimination and Total Conquest and Retrieval by sudden-death tiebreaks. The tests used temporary positioning controls. A Retrieval pickup worked, but reaching the smoke marker in that setup did not register a delivery. Objective victories and larger teams still need testing.
+Two local clients verified Team Survival by elimination and Total Conquest and Retrieval by sudden-death tiebreaks. In separate objective tests on Plaza, Green won each game 1-0 with zero kills. The tests used temporary positioning controls and the game's normal interactions. Larger teams still need testing.
+
+- **Retrieval** requires the carrier to aim at their own delivery crate and hold the action button (A) for about two seconds. Entering the smoke alone did not score.
+- **Total Conquest** requires holding the action button at a transmitter until it changes sides. Holding one more transmitter than the opponent at time expiry won the test round.
 
 ### Recruitment and competition
 
@@ -56,7 +63,7 @@ These controls use Xbox button names. The original prompts do not show all the n
 2. Open **Recruiting** in Community. Select an open squad with **A**, then close the dialog. **X** joins if you have no squad. Sign out and back in after joining. **Y** sends a challenge if you captain another squad.
 3. Open **Competition** and select the challenge with **A**. Close the dialog. The receiving captain presses **X** to accept or **Y** to decline. The sender can withdraw with **Y**.
 4. Arrange and play the match through Live. The calendar does not launch a game. Open the active event again, close its dialog and press **X** to claim a win or **Y** to concede. Each captain reports independently. Conflicting results stay disputed until a captain corrects the report.
-5. Select the finished event to see the winner and your squad's rank, wins and losses. Only agreed results count. Active squads rank by wins, then fewer losses. This implements head-to-head challenges. Tournament brackets and automatic result verification are unavailable.
+5. Select the finished event to see the winner and your squad's rank, wins and losses. Only agreed results count. Active squads rank by wins, then fewer losses. This implements head-to-head challenges. The squad leaderboard (views 100-102) counts completed challenges as matches and uses wins as its score. Weekly and monthly boards use completion time. Older results without a completion time count toward lifetime only. Challenges have no per-mode or kill data. Tournament brackets and automatic result verification are unavailable.
 
 **F10 > Xbox Live** remains available for settings, sending text messages, typed friend requests, private squad invitations and leaving a squad. The F10 Stats panel tracks relay participation only. Lobby traffic can qualify for participation before a round starts. Voice and downloads remain unavailable.
 

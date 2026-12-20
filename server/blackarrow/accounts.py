@@ -18,6 +18,18 @@ from pathlib import Path
 
 TAG = re.compile(r"[A-Za-z][A-Za-z0-9_]{2,14}")
 SESSION_TTL = 1800
+GUEST_TTL = 120
+
+
+def purge_guests(db, now):
+    # An empty verifier identifies a temporary name reservation. A guest
+    # never has a credential and cannot be reached by password login.
+    db.execute("DELETE FROM presence WHERE until<=?", (now,))
+    db.execute("DELETE FROM matches WHERE expires<=?", (now,))
+    db.execute('''DELETE FROM sessions WHERE expires<=? AND account IN
+                  (SELECT id FROM accounts WHERE length(verifier)=0)''', (now,))
+    db.execute('''DELETE FROM accounts WHERE length(verifier)=0
+                  AND NOT EXISTS(SELECT 1 FROM sessions WHERE account=accounts.id)''')
 
 
 def digest(value):
@@ -61,21 +73,46 @@ class Accounts:
                     db.execute("DELETE FROM matches WHERE owner=?", (key,))
                     db.execute("DELETE FROM presence WHERE session=?", (key,))
                     db.execute("DELETE FROM sessions WHERE digest=?", (key,))
+                    purge_guests(db, now)
                     return 204, ""
-                cur = db.execute("UPDATE sessions SET expires=? WHERE digest=? AND expires>?",
-                                 (now + SESSION_TTL, key, now))
+                cur = db.execute("""UPDATE sessions SET expires=? + CASE WHEN account IN
+                    (SELECT id FROM accounts WHERE length(verifier)=0) THEN ? ELSE ? END
+                    WHERE digest=? AND expires>?""", (now, GUEST_TTL, SESSION_TTL, key, now))
                 return (200, "OK") if cur.rowcount else (401, "")
+            if action == "guest":
+                try:
+                    tag = data.decode("ascii")
+                except UnicodeError:
+                    return 400, ""
+                if not TAG.fullmatch(tag):
+                    return 400, ""
+                db.execute("BEGIN IMMEDIATE")
+                purge_guests(db, now)
+                uid = secrets.randbits(62) + 1
+                try:
+                    db.execute("INSERT INTO accounts VALUES(?,?,?,?)", (uid, tag, b"", b""))
+                except sqlite3.IntegrityError:
+                    return 409, ""
+                token = secrets.token_hex(32)
+                db.execute("INSERT INTO sessions VALUES(?,?,?)",
+                           (digest(token.encode()), uid, now + GUEST_TTL))
+                return 200, f"{uid:016x} {token} {tag}"
             if action not in ("register", "login"):
                 return 404, ""
             tag, _, password = data.partition(b"\n")
             try:
                 tag = tag.decode("ascii")
+                characters = len(password.decode("utf-8"))
             except UnicodeError:
                 return 400, ""
-            if not TAG.fullmatch(tag) or not 10 <= len(password) <= 128 or b"\0" in password:
+            legacy = action == "login" and 10 <= len(password) <= 128
+            if not TAG.fullmatch(tag) or not (10 <= characters <= 128 or legacy) or b"\0" in password:
                 return 400, ""
+            if action == "register":
+                purge_guests(db, now)
+                db.commit()
             row = db.execute("SELECT id,tag,salt,verifier FROM accounts WHERE tag=?", (tag,)).fetchone()
-            salt = row[2] if row else secrets.token_bytes(16)
+            salt = row[2] if row and row[3] else secrets.token_bytes(16)
             verifier = derive(password, salt)
             if action == "register":
                 if row:
@@ -86,7 +123,7 @@ class Accounts:
                 except sqlite3.IntegrityError:
                     return 409, ""
             else:
-                if not row or not hmac.compare_digest(row[3], verifier):
+                if not row or not row[3] or not hmac.compare_digest(row[3], verifier):
                     return 401, ""
                 uid, tag = row[:2]
             token = secrets.token_hex(32)
@@ -172,7 +209,7 @@ def match_request(db, action, data, now):
 
 
 EVENTS = {
-    "register": "Account created / login", "login": "Sign in", "logout": "Sign out",
+    "guest": "Guest sign-in", "register": "Account created / login", "login": "Sign in", "logout": "Sign out",
     "refresh": "Session refresh", "matches/create": "Create game", "matches/update": "Update game",
     "matches/delete": "Close game", "matches/search": "Search games",
     "matches/heartbeat": "Game heartbeat", "matches/route": "Relay admission",
@@ -192,6 +229,8 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(5)
         size = self.headers.get("Content-Length", "")
         limit = 8192 if self.path in ("/v1/community/stat-write", "/v1/community/stat-read") else 256
+        if self.path in ("/v1/register", "/v1/login"):
+            limit = 15 + 1 + 128 * 4
         if not re.fullmatch(r"[0-9]{1,4}", size) or not 1 <= int(size) <= limit:
             return self.reply(400)
         if not self.path.startswith("/v1/"):
@@ -211,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(data) != int(size):
                 return self.reply(400)
             try:
-                if action in EVENTS and action not in ("register", "login"):
+                if action in EVENTS and action not in ("register", "login", "guest"):
                     with closing(sqlite3.connect(self.server.accounts.path)) as db:
                         row = db.execute("""SELECT tag,state FROM sessions s JOIN accounts a ON s.account=a.id
                              LEFT JOIN presence p ON p.session=s.digest WHERE s.digest=? AND s.expires>?""",
@@ -227,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 return self.reply(503)
             if status == 200:
-                if action in ("register", "login"):
+                if action in ("register", "login", "guest"):
                     self.actor = body.split()[2]
                     self.event = EVENTS[action]
                 elif action == "matches/search":
@@ -258,9 +297,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
+class AccountServer(ThreadingHTTPServer):
+    next_cleanup = 0
+
+    def service_actions(self):
+        if time.monotonic() < self.next_cleanup:
+            return
+        self.next_cleanup = time.monotonic() + 30
+        try:
+            with closing(sqlite3.connect(self.accounts.path, timeout=0.05)) as db, db:
+                purge_guests(db, int(time.time()))
+        except sqlite3.OperationalError:
+            log.warning("Guest cleanup deferred")
+
+
 def server(path, port):
     accounts = Accounts(path)
-    http = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    http = AccountServer(("127.0.0.1", port), Handler)
     http.accounts = accounts
     http.slots = threading.BoundedSemaphore(4)
     return http

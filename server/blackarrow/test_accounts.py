@@ -1,5 +1,6 @@
 import http.client
 from contextlib import closing
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -30,6 +31,36 @@ class AccountTests(unittest.TestCase):
         self.assertNotEqual(login.split()[1], reply.split()[1])
         self.assertNotIn(b"throwaway-password", self.path.read_bytes())
         self.assertNotIn(login.split()[1].encode(), self.path.read_bytes())
+
+    def test_legacy_password(self):
+        # Five accented code points qualified under the previous ten-byte rule.
+        password = "\xe9".encode() * 5
+        salt = bytes(16)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO accounts VALUES(?,?,?,?)",
+                       (123, "Legacy", salt, accounts.derive(password, salt)))
+        self.assertEqual(self.db.request("login", b"Legacy\n" + password)[0], 200)
+        self.assertEqual(self.db.request("register", b"Other\n" + password)[0], 400)
+
+    def test_guest(self):
+        request = self.db.request
+        saved = request("register", self.data)[1].split()[1].encode()
+        self.assertEqual(request("guest", b"test_user")[0], 409)
+        self.assertEqual(request("guest", b"bad tag")[0], 400)
+        first, token, tag = request("guest", b"Visitor")[1].encode().split()
+        self.assertEqual(request("guest", b"visitor")[0], 409)
+        self.assertEqual(request("register", tag + b"\nlong-password")[0], 409)
+        self.assertEqual(request("login", tag + b"\nlong-password")[0], 401)
+        self.assertEqual(request("community/create-team", token + b"Squad")[0], 403)
+        self.assertEqual(request("community/request", saved + tag)[0], 404)
+        self.assertEqual(request("community/request", token + b"Test_User")[0], 403)
+        self.assertEqual(request("refresh", token)[0], 200)
+        with patch("accounts.time.time", return_value=accounts.time.time() + accounts.GUEST_TTL + 1):
+            self.assertEqual(request("refresh", token)[0], 401)
+            second, new, _ = request("guest", tag)[1].encode().split()
+            self.assertNotEqual(first, second)
+            self.assertEqual(request("logout", new)[0], 204)
+            self.assertEqual(request("register", tag + b"\nlong-password")[0], 200)
 
     def test_sessions(self):
         token = self.db.request("register", self.data)[1].split()[1].encode()
@@ -111,7 +142,10 @@ class AccountTests(unittest.TestCase):
             worker.start()
             try:
                 for data, code in [(b"12a\n0123456789", 400), (b"Aaa\nshort", 400),
-                                   (b"x" * 145, 400), (self.data, 200)]:
+                                   (b"x" * 145, 400), (b"Nine\n" + "\xe9".encode() * 9, 400),
+                                   (b"Ten\n" + "\xe9".encode() * 10, 200),
+                                   (b"Max\n" + "\U0001f600".encode() * 128, 200),
+                                   (b"Over\n" + b"a" * 129, 400), (self.data, 200)]:
                     with closing(http.client.HTTPConnection(*server.server_address, timeout=5)) as client:
                         client.request("POST", "/v1/register", data)
                         self.assertEqual(client.getresponse().status, code)

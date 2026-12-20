@@ -64,6 +64,40 @@ class NativeTests(unittest.TestCase):
         self.assertIn("#1   Wins 1   Losses 0", self.call(a, "event", code))
         self.assertIn("#2   Wins 0   Losses 1", self.call(b, "event", code))
 
+        cols = struct.pack("<3H", 20, 21, 65535)
+        for view in (100, 101, 102):
+            data = self.call(b, "board", BOARD.pack(0, 1, 2, view, 3) + cols)
+            count, uid, name = struct.unpack_from("<IQ16s", data)
+            self.assertEqual((count, uid >> 56, name.rstrip(bytes(1))), (2, 254, b"Red Team"))
+            result = self.call(a, "stat-read", HEADER.pack(uid, view, 3) + cols)
+            self.assertEqual(result, data[28:76])
+            self.assertEqual(result, b"".join(encode(key, (1, 1)) for key in (20, 21, 65535)))
+
+    def test_ranking_categories(self):
+        a, b = self.Alpha, self.Bravo
+        guest, token, _ = self.db.request("guest", b"Visitor")[1].split()
+        visitor = (int(guest, 16), token.encode())
+        cols = struct.pack("<2H", 60, 65535)
+        rating = encode(60, (3, 12.5))
+        info = accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b"")
+        sid = self.db.request("matches/create", a[1] + info)[1]
+        for view in range(1, 10):
+            self.call(a, "stat-write", HEADER.pack(a[0], view, 1) + rating, 403)
+        with closing(sqlite3.connect(self.db.path)) as db, db:
+            db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, a[0], 1, 1, 1))
+        for view in range(1, 50):
+            if view == 10:
+                self.db.request("matches/delete", a[1] + sid)
+            self.call(visitor, "stat-write", HEADER.pack(visitor[0], view, 1) + rating)
+            snapshot = HEADER.pack(a[0], view, 1) + rating
+            self.call(b, "stat-write", snapshot, 403)
+            self.call(a, "stat-write", snapshot)
+            data = self.call(b, "board", BOARD.pack(0, 1, 2, view, 2) + cols)
+            self.assertEqual(struct.unpack_from("<IQ", data), (1, a[0]))
+            self.assertEqual(data[28:], rating + encode(65535, (1, 1)))
+        self.call(a, "stat-write", HEADER.pack(a[0], 50, 1) + rating, 400)
+        self.call(a, "stat-write", snapshot + HEADER.pack(a[0], 4, 1) + rating, 403)
+
     def test_team_round_credit(self):
         a, b = self.Alpha, self.Bravo
         info = accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b"")

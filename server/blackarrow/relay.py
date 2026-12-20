@@ -103,7 +103,8 @@ class Relay:
             try:
                 with closing(sqlite3.connect(self.path, timeout=0.05)) as db, db:
                     db.executemany("""INSERT OR IGNORE INTO participation(match,player,hosted,mode,seen)
-                        SELECT ?,s.account,?,?,? FROM sessions s WHERE s.digest=?""", pending)
+                        SELECT ?,s.account,?,?,? FROM sessions s JOIN accounts a ON a.id=s.account
+                        WHERE s.digest=? AND length(a.verifier)>0""", pending)
             except sqlite3.Error:
                 log.warning("Statistics write failed, retrying")
                 with self.lock:

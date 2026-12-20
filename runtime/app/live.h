@@ -8,6 +8,7 @@ struct Config {
     bool enabled = false;
     std::string gamertag;
     std::string server = "http://127.0.0.1:30741";
+    bool guest = false;
     bool operator==(const Config&) const = default;
 };
 enum class Phase { Offline, Pending, SignedIn, Failed };

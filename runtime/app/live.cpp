@@ -125,9 +125,10 @@ void Logout(Config c, std::string token) {
 
 void Authenticate(Config c, uint64_t generation, bool create, std::string password) {
     auto& a = Store();
-    if (!create && password.empty()) password = Recall(c);
-    std::string body = c.gamertag + "\n" + password, reply;
-    DWORD code = password.empty() ? 401 : Post(c, create ? L"/v1/register" : L"/v1/login", body, reply);
+    if (!c.guest && !create && password.empty()) password = Recall(c);
+    std::string body = c.guest ? c.gamertag : c.gamertag + "\n" + password, reply;
+    DWORD code = c.guest ? Post(c, L"/v1/guest", body, reply) :
+                 password.empty() ? 401 : Post(c, create ? L"/v1/register" : L"/v1/login", body, reply);
     SecureZeroMemory(body.data(), body.size());
     uint64_t id = 0;
     bool ok = code == 200 && reply.size() == 82 + c.gamertag.size() && reply[16] == ' ' && reply[81] == ' ' &&
@@ -147,20 +148,21 @@ void Authenticate(Config c, uint64_t generation, bool create, std::string passwo
     if (!ok) {
         SecureZeroMemory(password.data(), password.size());
         state.phase = Phase::Failed;
-        state.status = password.empty() ? "Enter your community password in F10." :
+        state.status = !c.guest && password.empty() ? "Enter your community password in F10." :
             code == 409 ? "Gamertag taken. Sign in or choose another." :
             code == 401 ? "Incorrect gamertag or password." :
             code == 503 ? "Server busy. Try again." : "Cannot reach a compatible account server.";
         return;
     }
-    bool saved = Remember(c, password);
+    bool saved = c.guest || Remember(c, password);
     SecureZeroMemory(password.data(), password.size());
     state.id = id;
     state.generation = generation;
     state.phase = Phase::SignedIn;
-    state.status = "Signed in as " + reply.substr(82) + (saved ? "" : " (password not saved)");
+    state.status = (c.guest ? "Playing as guest " : "Signed in as ") + reply.substr(82) + (saved ? "" : " (password not saved)");
     a.session = reply.substr(17, 64);
-    auto refresh = std::chrono::steady_clock::now() + std::chrono::minutes(10);
+    auto interval = std::chrono::seconds(c.guest ? 30 : 600);
+    auto refresh = std::chrono::steady_clock::now() + interval;
     while (generation == a.generation) {
         auto token = a.session;
         auto version = a.presence;
@@ -175,7 +177,7 @@ void Authenticate(Config c, uint64_t generation, bool create, std::string passwo
         });
         if (generation != a.generation) break;
         if (std::chrono::steady_clock::now() < refresh) continue;
-        refresh = std::chrono::steady_clock::now() + std::chrono::minutes(10);
+        refresh = std::chrono::steady_clock::now() + interval;
         lock.unlock();
         std::string result;
         DWORD rc = Post(c, L"/v1/refresh", token, result);
@@ -268,7 +270,12 @@ void SignIn(bool create, std::string password) {
     std::lock_guard lock(a.lock);
     auto& s = a.state;
     if (!s.config.enabled || s.phase == Phase::Pending || s.phase == Phase::SignedIn) return;
-    if (!Valid(s.config) || ((!password.empty() || create) && (password.size() < 10 || password.size() > 128))) {
+    // Count UTF-8 code points. Existing accounts may have a password
+    // accepted by the earlier 10-byte minimum, so only enforce 10 on create.
+    size_t characters = 0;
+    for (unsigned char ch : password) characters += (ch & 0xC0) != 0x80;
+    if (!Valid(s.config) || (s.config.guest && (create || !password.empty())) ||
+        characters > 128 || (create && characters < 10)) {
         SecureZeroMemory(password.data(), password.size());
         s.phase = Phase::Failed;
         s.status = "Check server, gamertag and password length.";
@@ -290,7 +297,7 @@ void SignOut(bool forget) {
     s.profile_offline = false;
     s.phase = Phase::Offline;
     s.status = "Signed out";
-    if (forget && Valid(s.config)) {
+    if (forget && !s.config.guest && Valid(s.config)) {
         if (CredDeleteW(Key(s.config).c_str(), CRED_TYPE_GENERIC, 0) || GetLastError() == ERROR_NOT_FOUND)
             s.status = "Saved password removed";
         else s.status = "Could not remove password";

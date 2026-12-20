@@ -27,7 +27,11 @@ int main(int argc, char** argv) {
         assert(wait().phase == live::Phase::Failed);
         return 0;
     }
-    if (mode == "create") {
+    if (mode == "guest") {
+        config.guest = true;
+        live::Configure(config);
+        live::SignIn(false);
+    } else if (mode == "create") {
         live::SignIn(false, "wrong password");
         assert(wait().phase == live::Phase::Failed);
         std::random_device r;

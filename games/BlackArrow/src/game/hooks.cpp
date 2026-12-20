@@ -816,7 +816,10 @@ uint32_t Results(uint8_t* base, uint32_t args) {
         auto dst = base + rows + 44 * i;
         std::memset(dst, 0, 44);
         std::memcpy(dst, src, 8);
-        std::memcpy(dst + 12, src + 8, 15);
+        if (uint8_t(src[7]) == 0xFE) {
+            // Squad rows use the same 32-byte slot for a UTF-16 name.
+            for (int j = 0; j < 15; ++j) dst[12 + j * 2] = src[8 + j];
+        } else std::memcpy(dst + 12, src + 8, 15);
         std::memcpy(base + fields + t->columns * 16 * i, src + 24, t->columns * 16);
     }
     return 0;

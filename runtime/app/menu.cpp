@@ -611,7 +611,7 @@ void DrawController() {
 }
 
 // the tab's settings back to their defaults, in the copy
-char g_password[129]{};
+char g_password[128 * 4 + 1]{};
 void ResetTab() {
     if (g_tab == 3) {
         g_draft.live_offline = false;
@@ -717,7 +717,7 @@ struct CommunityPanel {
     }
 
     bool Draw(const live::State& state) {
-        bool online = state.phase == live::Phase::SignedIn;
+        bool online = state.phase == live::Phase::SignedIn && !state.config.guest;
         if (!online || generation != state.generation) {
             *this = {};
             generation = state.generation;
@@ -817,15 +817,21 @@ void DrawLive() {
     }
     ImGui::TextWrapped("Gamertag (3-15 letters, numbers or underscores, start with a letter)");
     if (ImGui::InputText("##tag", tag, sizeof tag)) c.gamertag = tag;
-    ImGui::TextWrapped("Community password (10-128 bytes). Never use your Microsoft password.");
-    ImGui::InputText("##password", g_password, sizeof g_password,
-                     ImGuiInputTextFlags_Password | ImGuiInputTextFlags_NoUndoRedo);
-    ImGui::TextWrapped("Sign-in enables Live and saves the password in Windows Credential Manager. Leave blank to reuse it.");
+    Toggle("Play as guest", c.guest, "Host or join without a password. Use a name that isn't already taken.");
+    if (c.guest) {
+        SecureZeroMemory(g_password, sizeof g_password);
+        ImGui::TextWrapped("Guest progress is temporary. Create an account to save stats, friends and squad membership.");
+    } else {
+        ImGui::TextWrapped("Community password (10-128 characters). Never use your Microsoft password.");
+        ImGui::InputText("##password", g_password, sizeof g_password,
+                         ImGuiInputTextFlags_Password | ImGuiInputTextFlags_NoUndoRedo);
+        ImGui::TextWrapped("Windows Credential Manager saves your password. Leave blank to reuse it.");
+    }
     bool same = state.config == c;
     ImGui::BeginDisabled(same && (state.phase == live::Phase::Pending || state.phase == live::Phase::SignedIn));
-    bool create = ImGui::Button("Create account");
-    ImGui::SameLine(0, 12);
-    bool login = ImGui::Button("Sign in");
+    bool create = !c.guest && ImGui::Button("Create account");
+    if (!c.guest) ImGui::SameLine(0, 12);
+    bool login = ImGui::Button(c.guest ? "Sign in as guest" : "Sign in");
     ImGui::EndDisabled();
     if (create || login) {
         c.enabled = true;
@@ -844,8 +850,8 @@ void DrawLive() {
         live::SignOut();
         SecureZeroMemory(g_password, sizeof g_password);
     }
-    ImGui::SameLine(0, 12);
-    if (ImGui::Button("Forget password")) {
+    if (!c.guest) ImGui::SameLine(0, 12);
+    if (!c.guest && ImGui::Button("Forget password")) {
         live::SignOut(true);
         SecureZeroMemory(g_password, sizeof g_password);
     }

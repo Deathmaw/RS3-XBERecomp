@@ -34,10 +34,18 @@ def request(db, action, owner, body, now):
     reads = {"roster", "friends", "players", "inbox", "squad", "stats", "teams", "recent", "mail",
              "record", "board", "stat-read", "directory", "recruiters", "members", "calendar", "event", "competitions"}
     db.execute("BEGIN" if action in reads else "BEGIN IMMEDIATE")
-    row = db.execute("SELECT account FROM sessions WHERE digest=? AND expires>?", (owner, now)).fetchone()
+    row = db.execute("""SELECT account,length(verifier)=0 FROM sessions JOIN accounts ON id=account
+                        WHERE digest=? AND expires>?""", (owner, now)).fetchone()
     if not row:
         return 401, "Sign in again."
-    me = row[0]
+    me, guest = row
+    if guest:
+        # The title starts these services on sign-in and submits a snapshot
+        # after every game. Acknowledge without creating a player history.
+        if action in {"stat-write", "team-win", "round-wins", "teams", "roster", "mail", "recent", "calendar"}:
+            return 200, b""
+        if action not in {"stat-read", "board", "presence", "directory", "competitions", "recruiters"}:
+            return 403, "Sign in with a saved account to use this feature."
     if action in title_stats.ACTIONS:
         return title_stats.request(db, action, me, body, now)
     try:
@@ -159,9 +167,9 @@ def request(db, action, owner, body, now):
         if not re.fullmatch("[0-9]{1,19}", text) or int(text) >= 2**63:
             return 400, ""
         action = action[:-3]
-        target = db.execute("SELECT id FROM accounts WHERE id=?", (int(text),)).fetchone()
+        target = db.execute("SELECT id FROM accounts WHERE length(verifier)>0 AND id=?", (int(text),)).fetchone()
     else:
-        target = db.execute("SELECT id FROM accounts WHERE tag=?", (tag,)).fetchone()
+        target = db.execute("SELECT id FROM accounts WHERE length(verifier)>0 AND tag=?", (tag,)).fetchone()
     if not target or target[0] == me:
         return 404, "Enter another player's gamertag."
     other = target[0]

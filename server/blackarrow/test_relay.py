@@ -46,6 +46,25 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(packet[HEADER.size:], expected)
         return HEADER.unpack_from(packet)[-1]
 
+    def test_guest_host_and_join(self):
+        request = self.db.request
+        visitor = request("guest", b"Visitor")[1].split()[1].encode()
+        for owner, peer in ((self.host, visitor), (visitor, self.host)):
+            info = accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b"")
+            self.sid = request("matches/create", owner + info)[1]
+            host, client = self.peer(), self.peer()
+            h, c = self.grant(owner), self.grant(peer)
+            self.send(host, h, 0, 1)
+            self.send(client, c, 1, 1, b"join")
+            self.receive(host, h, b"join")
+            self.send(host, h, 2, 2, b"welcome")
+            self.receive(client, c, b"welcome")
+            self.relay.expire()
+            self.assertEqual(request("matches/delete", owner + self.sid)[0], 200)
+        board = request("community/stats", self.host)[1]
+        self.assertIn("HostGame    2 sessions    1 hosted", board)
+        self.assertNotIn("Visitor", board)
+
     def test_datagrams(self):
         host, client = self.peer(), self.peer()
         h, c = self.grant(self.host), self.grant(self.player)

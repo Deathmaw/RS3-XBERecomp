@@ -41,6 +41,15 @@
 #include "kernel/memory.h"
 #include "xdk/hle.h"
 
+// The native squad editor binds its page and label controls once, before
+// opening the virtual keyboard. Keep the owner to read its current draft.
+static uint32_t squadEditor;
+X86_EXTERN_FUNC(__imp__sub_001EAA50);
+X86_FUNC(sub_001EAA50) {
+    squadEditor = ctx.edi;
+    __imp__sub_001EAA50(ctx, base);
+}
+
 namespace {
 
 // Black Arrow (2026-12-12): its Magma buttons are 0x6C bigger after the placement (Focus 0x18C5C0 reads the state at
@@ -418,7 +427,7 @@ namespace mail {
 void Show(X86Context& ctx, uint8_t* base, const std::string& text);
 }
 namespace {
-enum class LeaguePage { None, Squad, Directory, Calendar, Statistics };
+enum class LeaguePage { None, Squad, Create, Directory, Calendar, Statistics };
 std::atomic<LeaguePage> leagueFocus{LeaguePage::None};
 std::atomic<int> leagueButton{-1};
 
@@ -472,6 +481,10 @@ struct League {
         if (IsButton(base, focus)) {
             if (!std::strcmp(name, "P_LiveMain") && !std::strcmp(Name(base, focus, 4), "B_Statistics"))
                 current = LeaguePage::Statistics;
+            if (!std::strcmp(name, "P_ClanCreation") && !std::strcmp(Name(base, focus, 4), "B_Create") &&
+                Readable(squadEditor, 0xCC) && X86_MEM32(squadEditor + 0x40) == active &&
+                !X86_MEM32(squadEditor + 0x14))
+                current = LeaguePage::Create;
             if (!std::strcmp(name, "P_RecruitingClans")) current = LeaguePage::Directory;
             if (!std::strcmp(name, "P_EventCalendar")) current = LeaguePage::Calendar;
             if (!std::strcmp(name, "P_Community") && !std::strcmp(Name(base, focus, 4), "B_Myclans"))
@@ -484,7 +497,7 @@ struct League {
         auto state = live::Current();
         if (state.phase != live::Phase::SignedIn) return;
         uint32_t placement = X86_MEM32(focus + kPlacement);
-        if (current != LeaguePage::Squad && current != LeaguePage::Statistics &&
+        if (current != LeaguePage::Squad && current != LeaguePage::Create && current != LeaguePage::Statistics &&
             (!Readable(placement, 0x58) || X86_MEM32(placement) != kListVtable)) return;
         if (generation != state.generation || page != current || placement != list) {
             *this = {};
@@ -505,7 +518,7 @@ struct League {
             }
             if (result.status == 200 && operation == L"challenge")
                 result.data = "Challenge #" + result.data + " sent. Open Competition to view it.";
-            if (result.status == 200 && operation == L"enlist")
+            if (result.status == 200 && (operation == L"enlist" || operation == L"create"))
                 result.data += " Sign out and back in to refresh membership.";
             if (result.status == 200 && operation == L"event") {
                 armed = target;
@@ -517,6 +530,26 @@ struct League {
                 } else armed.clear();
             }
             mail::Show(ctx, base, result.data.empty() ? "Service unavailable." : result.data);
+            return;
+        }
+        if (current == LeaguePage::Create) {
+            if (key != 0) return;
+            // Same UTF-16 name used by the title's team creation call.
+            auto draft = X86_MEM32(squadEditor + 0x18);
+            if (!draft) draft = X86_MEM32(squadEditor + 0x1C);
+            auto team = Readable(draft, 12) ? X86_MEM32(draft + 8) : 0;
+            auto address = Readable(team, 28) ? X86_MEM32(team + 0x18) : 0;
+            std::string value;
+            if (address && Readable(address, 32)) {
+                for (unsigned i = 0; i < 16; ++i) {
+                    auto c = X86_MEM16(address + 2 * i);
+                    if (!c) break;
+                    value += c < 128 ? char(c) : '?';
+                }
+            }
+            if (value.size() < 3 || value.size() > 15)
+                mail::Show(ctx, base, "Enter a squad name of 3 to 15 characters.");
+            else Request(L"create", value);
             return;
         }
         if (current == LeaguePage::Statistics) {
@@ -580,6 +613,7 @@ void LeaguePad(int port, input::Pad& p) {
         bool& swallow = captured[port & 3][i];
         if (!down) swallow = false;
         if (down && !previous && page != LeaguePage::None &&
+            !(page == LeaguePage::Create && i != 0) &&
             !(page == LeaguePage::Squad && i == 0) &&
             !(page == LeaguePage::Statistics && i != 2) && !app::MenuOpen()) {
             leagueButton = i;

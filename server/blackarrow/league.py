@@ -2,6 +2,7 @@
 import struct
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS finalized (challenge INTEGER PRIMARY KEY, finished INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS recruiting (squad INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS challenges (
     id INTEGER PRIMARY KEY, home INTEGER, away INTEGER, state TEXT,
@@ -112,5 +113,7 @@ def request(db, action, me, squad, text, now):
     a, b = db.execute("SELECT home_vote,away_vote FROM challenges WHERE id=?", (code,)).fetchone()
     if a and b:
         state = "final" if a == b else "disputed"
+        if state == "final":
+            db.execute("INSERT INTO finalized VALUES(?,?)", (code, now))
         db.execute("UPDATE challenges SET state=?,winner=? WHERE id=?", (state, a if a == b else None, code))
     return 200, state
