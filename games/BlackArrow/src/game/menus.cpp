@@ -482,8 +482,7 @@ struct League {
             if (!std::strcmp(name, "P_LiveMain") && !std::strcmp(Name(base, focus, 4), "B_Statistics"))
                 current = LeaguePage::Statistics;
             if (!std::strcmp(name, "P_ClanCreation") && !std::strcmp(Name(base, focus, 4), "B_Create") &&
-                Readable(squadEditor, 0xCC) && X86_MEM32(squadEditor + 0x40) == active &&
-                !X86_MEM32(squadEditor + 0x14))
+                Readable(squadEditor, 0xCC) && X86_MEM32(squadEditor + 0x40) == active)
                 current = LeaguePage::Create;
             if (!std::strcmp(name, "P_RecruitingClans")) current = LeaguePage::Directory;
             if (!std::strcmp(name, "P_EventCalendar")) current = LeaguePage::Calendar;
@@ -518,7 +517,7 @@ struct League {
             }
             if (result.status == 200 && operation == L"challenge")
                 result.data = "Challenge #" + result.data + " sent. Open Competition to view it.";
-            if (result.status == 200 && (operation == L"enlist" || operation == L"create"))
+            if (result.status == 200 && (operation == L"enlist" || operation == L"create-profile" || operation == L"edit-profile"))
                 result.data += " Sign out and back in to refresh membership.";
             if (result.status == 200 && operation == L"event") {
                 armed = target;
@@ -539,17 +538,41 @@ struct League {
             if (!draft) draft = X86_MEM32(squadEditor + 0x1C);
             auto team = Readable(draft, 12) ? X86_MEM32(draft + 8) : 0;
             auto address = Readable(team, 28) ? X86_MEM32(team + 0x18) : 0;
-            std::string value;
-            if (address && Readable(address, 32)) {
-                for (unsigned i = 0; i < 16; ++i) {
-                    auto c = X86_MEM16(address + 2 * i);
-                    if (!c) break;
-                    value += c < 128 ? char(c) : '?';
-                }
+            if (!address && Readable(team, 28) && X86_MEM32(team + 0x14))
+                address = X86_MEM32(team + 0x14) + 12;
+            if (!address || !Readable(address, 0x635)) {
+                mail::Show(ctx, base, "Unable to read squad details.");
+                return;
             }
-            if (value.size() < 3 || value.size() > 15)
-                mail::Show(ctx, base, "Enter a squad name of 3 to 15 characters.");
-            else Request(L"create", value);
+            // Serialize only the text fields. The 19-byte title extension
+            // starts with a language index and an unaligned UTF-16 tag.
+            std::string value;
+            auto field = [&](unsigned offset, unsigned capacity) {
+                for (unsigned i = 0; i < capacity; ++i) {
+                    uint16_t c;
+                    std::memcpy(&c, base + address + offset + i * 2, sizeof c);
+                    if (!c) {
+                        value += '\n';
+                        return true;
+                    }
+                    if (c < 32 || c > 126) return false;
+                    value += char(c);
+                }
+                return false;
+            };
+            bool tag = X86_MEM16(address + 0x620) == 19;
+            unsigned language = tag ? base[address + 0x622] : 0;
+            if (!field(0, 16) || (tag && !field(0x623, 9)) || language > 4) {
+                mail::Show(ctx, base, "Check squad name, tag and language.");
+                return;
+            }
+            if (!tag) value += '\n';
+            if (!field(0x220, 256) || !field(0x20, 256) || !field(0x420, 256)) {
+                mail::Show(ctx, base, "Use plain English characters for squad details.");
+                return;
+            }
+            value += char('0' + language);
+            Request(X86_MEM32(squadEditor + 0x14) ? L"edit-profile" : L"create-profile", value);
             return;
         }
         if (current == LeaguePage::Statistics) {

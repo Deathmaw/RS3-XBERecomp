@@ -60,7 +60,8 @@ def ranking(db, view, bucket):
     if view in SQUAD:
         return squad_results(db, view, bucket)
     return db.execute("""SELECT player, tag,
-        MAX(CASE WHEN field=60 THEN value END) AS rating,
+        MAX(CASE WHEN field=CASE WHEN view BETWEEN 10 AND 49 THEN 65534 ELSE 60 END
+                 THEN value END) AS rating,
         MAX(CASE WHEN field=25 AND view IN (4,5,6) THEN value END) AS kills
         FROM title_stats JOIN accounts ON accounts.id=player
         WHERE view=? AND period=? GROUP BY player ORDER BY rating DESC,kills DESC,tag""",
@@ -88,6 +89,8 @@ def fields(db, view, bucket, uid, keys, rank, total, record=None):
     values.setdefault(65534, (2, int(values.get(60, (3, 0))[1])))
     values[65532] = (1, total)
     if view in SOLO:
+        for key in (11, 21, 31, 41):
+            values.setdefault(key, (2, 0))
         doubles = {12, 22, 32, 42, 60}
     elif view in (7, 8, 9):
         doubles = {10, 60}
@@ -96,7 +99,7 @@ def fields(db, view, bucket, uid, keys, rank, total, record=None):
     return b"".join(encode(k, values.get(k, (3 if k in doubles else 1, 0))) for k in keys)
 
 
-def request(db, action, me, body, now):
+def request(db, action, me, body, now, owner):
     try:
         if action in ("round-wins", "team-win"):
             sid, count = struct.unpack("<8sI", body)
@@ -178,18 +181,35 @@ def request(db, action, me, body, now):
                 if kind not in (1, 2, 3) or not (1 <= key <= 60 or (key == 65534 and kind == 2)):
                     return 400, ""
                 value = struct.unpack_from({1: "<i", 2: "<q", 3: "<d"}[kind], raw)[0]
-                if not math.isfinite(value) or not 0 <= value <= 2**31 - 1:
+                # Solo stores the completion date as a 64-bit FILETIME alongside
+                # its score. Keep it as an integer for exact native round trips.
+                timestamp = view in SOLO and key in (11, 21, 31, 41)
+                if timestamp and kind != 2:
+                    return 400, ""
+                limit = 2**63 - 1 if timestamp else 2**31 - 1
+                if not math.isfinite(value) or not 0 <= value <= limit:
                     return 400, ""
                 changes.append((me, view, bucket, key, kind, value))
         if not offset:
             return 400, ""
         if action == "stat-write":
-            # Only solo results can arrive outside a shared Live session.
             if not changes:
                 return 403, ""
-            if any(row[1] not in SOLO for row in changes) and not db.execute("""SELECT 1 FROM participation p
-                JOIN matches m ON m.id=p.match WHERE player=? AND m.expires>?""", (me, now)).fetchone():
-                return 403, ""
+            online = {row[1] for row in changes} - set(SOLO)
+            if online:
+                listing = db.execute("SELECT info FROM matches WHERE owner=? AND expires>?",
+                                     (owner, now)).fetchone()
+                mode, dedicated = struct.unpack_from("<II", listing[0], 20) if listing else (None, None)
+                # The title reports dedicated uptime even before anyone joins.
+                # Only the hosting session can post those snapshots.
+                if online.intersection((7, 8, 9)):
+                    if dedicated != 1 or not online.issubset((7, 8, 9)):
+                        return 403, ""
+                elif mode in (3, 5) and dedicated == 0 and online.issubset((1, 2, 3)):
+                    pass  # Live co-op can start with only the host.
+                elif not db.execute("""SELECT 1 FROM participation p JOIN matches m ON m.id=p.match
+                                       WHERE player=? AND m.expires>?""", (me, now)).fetchone():
+                    return 403, ""
             db.executemany("INSERT OR REPLACE INTO title_stats VALUES(?,?,?,?,?,?)", changes)
         return 200, bytes(result)
     except struct.error:

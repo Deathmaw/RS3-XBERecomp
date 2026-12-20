@@ -61,6 +61,9 @@ class Relay:
                 return 404, b""
             room = self.rooms.setdefault(sid, {})
             used, free = struct.unpack_from("<II", row[1])
+            # Attribute 2 identifies dedicated mode. The server always
+            # needs route 1 but occupies a player slot only on listen hosts.
+            dedicated = struct.unpack_from("<I", row[1], 24)[0] == 1
             if owner == row[0]:
                 slot = 1
             else:
@@ -68,9 +71,9 @@ class Relay:
                     return 409, b""
                 slot = next((i for i, peer in room.items() if peer.owner == owner), None)
                 if slot is None:
-                    if not free or len(room) - int(1 in room) >= used + free - 1:
+                    if not free or len(room) - 1 >= used + free - int(not dedicated):
                         return 409, b""
-                    slot = next(i for i in range(2, 17) if i not in room)
+                    slot = next(i for i in range(2, 18) if i not in room)
             for members in self.rooms.values():
                 for old, existing in list(members.items()):
                     if existing.owner == owner:

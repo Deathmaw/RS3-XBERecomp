@@ -269,6 +269,7 @@ struct Logon {
     bool connected = false;
     live::Config account;
     uint32_t selected_user = 0;
+    uint32_t services[16]{};
     uint32_t users() const { return handle + 0x20; }
     bool owns(uint32_t task) const { return active && task == handle; }
 } logon;
@@ -280,6 +281,31 @@ void SetUser(uint8_t* record, const live::State& s) {
 }
 constexpr uint32_t kLogonFailed = 0x80151000;
 constexpr uint32_t kConnected = 0x1510F0;
+}
+
+// The dedicated host has no local player controller. With no menu on
+// the stack, four spectator controls in the title read controller+0x44C
+// unconditionally. Ignore those presses until a controller exists.
+X86_EXTERN_FUNC(__imp__sub_00204EE0);
+X86_FUNC(sub_00204EE0) {
+    auto key = X86_MEM32(ctx.esp + 4);
+    if (X86_MEM32(ctx.esp + 8) == 1 && (key == 0xC8 || key == 0xC9 || key == 0xCE || key == 0xCF)) {
+        auto pages = X86_MEM32(0x5A7E3C);
+        auto depth = pages ? X86_MEM32(pages + 0x10) : 0;
+        auto stack = int32_t(depth) > 0 ? X86_MEM32(pages + 4) : 0;
+        if (!stack || !X86_MEM32(stack + 8 * (depth - 1))) {
+            auto engine = X86_MEM32(0x5A7D4C);
+            auto client = engine ? X86_MEM32(engine + 0x44) : 0;
+            auto players = client ? X86_MEM32(client + 0x30) : 0;
+            auto player = players ? X86_MEM32(players) : 0;
+            if (!player || !X86_MEM32(player + 0x34)) {
+                ctx.eax = 0;
+                ctx.esp += 16;
+                return;
+            }
+        }
+    }
+    __imp__sub_00204EE0(ctx, base);
 }
 
 // Black Arrow's XOnline matchmaking tasks. Only the game thread touches
@@ -530,6 +556,7 @@ X86_FUNC(sub_00402761) {
     if (!s.config.enabled || X86_MEM32(ctx.esp) != 0x1987B2)
         return __imp__sub_00402761(ctx, base);
     uint32_t users = X86_MEM32(ctx.esp + 4), out = X86_MEM32(ctx.esp + 20);
+    auto services = X86_MEM32(ctx.esp + 8), count = X86_MEM32(ctx.esp + 12);
     ctx.esp += 24;
     ctx.eax = kLogonFailed;
     if (!users || !out || !live::Valid(s.config)) return;
@@ -548,6 +575,16 @@ X86_FUNC(sub_00402761) {
     if (!selected) {
         LOGR("Live: selected account changed, reopen sign-in");
         return;
+    }
+    // Save the requested service IDs for the title's quick-reboot record.
+    // Only user records and service numbers cross the process boundary.
+    std::memset(logon.services, 0, sizeof logon.services);
+    unsigned used = 0;
+    if (services && count <= 16) {
+        for (unsigned i = 0; i < count; ++i) {
+            auto service = X86_MEM32(services + 4 * i);
+            if (service > 1 && service != 14) logon.services[used++] = service;
+        }
     }
     logon.account = s.config;
     logon.active = true;
@@ -948,8 +985,14 @@ X86_FUNC(sub_001E3E70) {
 X86_EXTERN_FUNC(__imp__sub_0042A3A8);
 X86_FUNC(sub_0042A3A8) {
     if (!logon.connected) return __imp__sub_0042A3A8(ctx, base);
-    ctx.eax = stats::Begin(base, X86_MEM32(ctx.esp + 24), L"teams", {}, 0, 0, 2);
+    ctx.eax = stats::Begin(base, X86_MEM32(ctx.esp + 24), L"team-profile", {}, 0, 0, 2);
     ctx.esp += 28;
+}
+
+// Original response header followed by optional tag, motto, description, URL and language.
+static constexpr size_t kProfileSize = 40 + 9 + 3 * 256 + 1;
+static bool HasTeam(const std::string& data) {
+    return data.size() == 40 || data.size() == kProfileSize;
 }
 
 X86_EXTERN_FUNC(__imp__sub_00428DEF);
@@ -959,7 +1002,7 @@ X86_FUNC(sub_00428DEF) {
     auto count = X86_MEM32(ctx.esp + 8), out = X86_MEM32(ctx.esp + 12);
     ctx.eax = kLogonFailed;
     if (stats::Buffer(count, 4) && X86_MEM32(count) && stats::Buffer(out, 12)) {
-        X86_MEM32(count) = task->data.size() == 40;
+        X86_MEM32(count) = HasTeam(task->data);
         if (X86_MEM32(count)) {
             std::memcpy(base + out, task->data.data(), 8);
             X86_MEM32(out + 8) = 0;
@@ -970,10 +1013,23 @@ X86_FUNC(sub_00428DEF) {
 }
 
 static uint32_t TeamDetails(uint8_t* base, stats::Task* task, uint32_t out) {
-    if (stats::Buffer(out, 0x6A2) && task->data.size() == 40) {
+    if (stats::Buffer(out, 0x6A2) && HasTeam(task->data)) {
         std::memset(base + out, 0, 0x6A2);
         std::memcpy(base + out, task->data.data(), 8);
         for (unsigned i = 0; i < 15; ++i) X86_MEM16(out + 12 + 2 * i) = uint8_t(task->data[8 + i]);
+        if (task->data.size() == kProfileSize) {
+            auto profile = task->data.data() + 40;
+            auto copy = [&](unsigned dest, unsigned src, unsigned capacity) {
+                for (unsigned i = 0; i + 1 < capacity && profile[src + i]; ++i)
+                    base[out + dest + i * 2] = uint8_t(profile[src + i]);
+            };
+            copy(0x22C, 9, 256);
+            copy(0x2C, 265, 256);
+            copy(0x42C, 521, 256);
+            X86_MEM16(out + 0x62C) = 19;
+            base[out + 0x62E] = uint8_t(profile[777]) <= 4 ? profile[777] : 0;
+            copy(0x62F, 0, 9);
+        }
         std::memcpy(base + out + 0x692, task->data.data() + 32, 4);
         std::memcpy(base + out + 0x69E, task->data.data() + 36, 4);
         return 0;
@@ -1175,6 +1231,54 @@ X86_FUNC(sub_00402740) {
     }
     match::Heartbeat();
     ctx.eax = kConnected;
+}
+
+// XOnlineGetLogonState. Dedicated mode restarts the executable with a
+// 0x204-byte snapshot. The next process signs in again using its settings.
+X86_EXTERN_FUNC(__imp__sub_00402791);
+X86_FUNC(sub_00402791) {
+    if (!logon.connected) return __imp__sub_00402791(ctx, base);
+    auto out = X86_MEM32(ctx.esp + 4);
+    ctx.esp += 8;
+    ctx.eax = kLogonFailed;
+    if (!stats::Buffer(out, 0x204)) return;
+    X86_MEM32(out) = 0x0204014C;
+    std::memcpy(base + out + 4, base + logon.users(), 4 * 0x70);
+    std::memcpy(base + out + 0x1C4, logon.services, sizeof logon.services);
+    ctx.eax = 0;
+}
+
+// The SDK normally unpacks the snapshot before comparing it against
+// XOnlineGetUsers. Both calls must use the same provisional ID until the
+// backend authenticates the newly launched process.
+X86_EXTERN_FUNC(__imp__sub_0040279C);
+X86_FUNC(sub_0040279C) {
+    auto state = live::Current();
+    if (!state.config.enabled || X86_MEM32(ctx.esp) != 0x198B37)
+        return __imp__sub_0040279C(ctx, base);
+    auto src = X86_MEM32(ctx.esp + 4), users = X86_MEM32(ctx.esp + 8);
+    auto services = X86_MEM32(ctx.esp + 12), count = X86_MEM32(ctx.esp + 16);
+    ctx.esp += 20;
+    ctx.eax = kLogonFailed;
+    if (!stats::Buffer(src, 0x204) || X86_MEM32(src) != 0x0204014C ||
+        !stats::Buffer(users, 0x1C0) || !stats::Buffer(count, 4) ||
+        !stats::Buffer(services, 64) || !live::Valid(state.config)) return;
+    std::memset(base + users, 0, 0x1C0);
+    bool found = false;
+    for (unsigned i = 0; i < 4; ++i) {
+        auto name = base + src + 4 + i * 0x70 + 12;
+        if (std::memcmp(name, state.config.gamertag.c_str(), state.config.gamertag.size() + 1)) continue;
+        SetUser(base + users + i * 0x70, state);
+        found = true;
+        break;
+    }
+    if (!found) return;
+    unsigned n = 0;
+    while (n < 16 && X86_MEM32(src + 0x1C4 + n * 4)) ++n;
+    if (n > X86_MEM32(count)) return;
+    std::memcpy(base + services, base + src + 0x1C4, n * 4);
+    X86_MEM32(count) = n;
+    ctx.eax = 0;
 }
 
 // XOnlineLogonTaskGetResults

@@ -142,6 +142,7 @@ struct Header {
 };
 #pragma pack(pop)
 static_assert(sizeof(Header) == 20);
+constexpr unsigned maxSlot = 17; // dedicated server plus up to 16 players
 
 struct Route {
     uint64_t id = 0, seq = 0, nextBeat = 0;
@@ -150,7 +151,7 @@ struct Route {
     std::future<live::MatchReply> grant;
     std::array<uint8_t, 32> key{};
     std::vector<uint8_t> first;
-    uint64_t received[17][2]{};
+    uint64_t received[maxSlot + 1][2]{};
 } route;
 uint64_t listings[31]{};
 
@@ -211,7 +212,7 @@ void Tick() {
         if (route.grant.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         auto result = route.grant.get();
         if (result.status != 200 || result.data.size() != 33 || !result.address ||
-            result.data[0] < 1 || result.data[0] > 16 || (result.data[0] == 1) != (route.index == 0)) {
+            result.data[0] < 1 || unsigned(result.data[0]) > maxSlot || (result.data[0] == 1) != (route.index == 0)) {
             LOGR("Live relay: route unavailable (HTTP %u)", result.status);
             // Do not open another HTTP request on every game packet.
             // The game closes this socket before the next join attempt.
@@ -244,7 +245,7 @@ int SendTo(SOCKET socket, const uint8_t* data, int len, const sockaddr_in& dest)
     auto index = uint8_t(addr >> 8), target = uint8_t(addr);
     if (target == 1 && index && index <= 30 && listings[index] &&
         (!route.id || route.id != listings[index])) Begin(listings[index], index);
-    if (route.id && route.index == index && target && target <= 16 && unsigned(len) <= maxPayload) {
+    if (route.id && route.index == index && target && target <= maxSlot && unsigned(len) <= maxPayload) {
         if (route.slot) return Forward(socket, ntohs(dest.sin_port), target, data, len);
         if (!route.grant.valid()) {
             WSASetLastError(WSAEHOSTUNREACH);
@@ -263,7 +264,7 @@ int Decode(uint8_t* data, int length, sockaddr_in& src, uint16_t port) {
         src.sin_port != route.server.sin_port || length < int(sizeof(Header) + tagBytes)) return -1;
     Header h;
     std::memcpy(&h, data, sizeof h);
-    if (h.id != route.id || h.dst != route.slot || h.src < 1 || h.src > 16 ||
+    if (h.id != route.id || h.dst != route.slot || h.src < 1 || h.src > maxSlot ||
         h.port != port || (port != 1000 && port != 1010)) return -1;
     auto size = length - tagBytes;
     uint8_t mac[32];

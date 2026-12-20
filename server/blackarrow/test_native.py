@@ -73,6 +73,63 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(result, data[28:76])
             self.assertEqual(result, b"".join(encode(key, (1, 1)) for key in (20, 21, 65535)))
 
+    def test_solo_completion(self):
+        a, b = self.Alpha, self.Bravo
+        stamp = 134422150523990000
+        def result(player, view, score):
+            key = 10 if view == 10 else 20
+            values = [(1, score), (2, stamp), (3, 47.24), (1, 79), (1, 1), (1, 90), (1, 100)]
+            return (HEADER.pack(player[0], view, 9)
+                    + b"".join(encode(key + i, item) for i, item in enumerate(values))
+                    + encode(60, (3, 0)) + encode(65534, (2, score)))
+
+        for player, score in ((a, 56000), (b, 58317)):
+            self.call(player, "stat-write", result(player, 12, score) + result(player, 10, score))
+        for view, key in ((10, 10), (12, 20)):
+            cols = struct.pack("<4H", key, key + 1, 65534, 65535)
+            board = self.call(a, "board", BOARD.pack(0, 1, 1, view, 4) + cols)
+            self.assertEqual(struct.unpack_from("<IQ", board), (2, b[0]))
+            expected = (encode(key, (1, 58317)) + encode(key + 1, (2, stamp))
+                        + encode(65534, (2, 58317)) + encode(65535, (1, 1)))
+            self.assertEqual(board[28:], expected)
+            self.assertEqual(self.call(b, "stat-read", HEADER.pack(b[0], view, 4) + cols), expected)
+        self.call(a, "stat-write", HEADER.pack(a[0], 10, 1) + encode(10, (2, stamp)), 400)
+
+    def test_coop_host_without_peer(self):
+        a, b = self.Alpha, self.Bravo
+        for mode in (3, 5):
+            info = accounts.LISTING.pack(1, 3, 0, 0, 0, mode, *([0] * 16), b"")
+            sid = self.db.request("matches/create", a[1] + info)[1]
+            result = encode(23, (1, 1)) + encode(24, (1, 1))
+            snapshot = HEADER.pack(a[0], 1, 2) + result
+            self.call(a, "stat-write", snapshot)
+            self.call(b, "stat-write", HEADER.pack(b[0], 1, 2) + result, 403)
+            self.call(a, "stat-write", HEADER.pack(a[0], 4, 2) + result, 403)
+            self.db.request("matches/delete", a[1] + sid)
+            self.call(a, "stat-write", snapshot, 403)
+
+    def test_squad_profile(self):
+        a, b = self.Alpha, self.Bravo
+        profile = b"Red Team\nRED\nTogether\nReady to play\nexample.org\n2"
+        self.call(a, "request", b"Bravo")
+        self.call(b, "accept", b"Alpha")
+        self.call(a, "create-profile", profile)
+        self.call(a, "invite", b"Bravo")
+        self.call(b, "join", b"Red Team")
+        self.call(b, "edit-profile", profile, 403)
+        self.call(a, "edit-profile", profile[:-1] + b"9", 400)
+        self.call(a, "edit-profile", profile.replace(b"RED", b"A" * 9), 400)
+        self.call(a, "edit-profile", profile.replace(b"RED", b"NEW"))
+        self.db = accounts.Accounts(self.db.path)
+        detail = self.call(b, "team-profile")
+        self.assertEqual(detail[:40], self.call(b, "teams"))
+        self.assertEqual(detail[40:], struct.pack("<9s256s256s256sB", b"NEW", b"Together",
+                                                 b"Ready to play", b"example.org", 2))
+        self.call(a, "leave")
+        self.call(b, "leave")
+        self.call(b, "create", b"New Team")
+        self.assertEqual(len(self.call(b, "team-profile")), 40)
+
     def test_ranking_categories(self):
         a, b = self.Alpha, self.Bravo
         guest, token, _ = self.db.request("guest", b"Visitor")[1].split()
@@ -86,6 +143,10 @@ class NativeTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db.path)) as db, db:
             db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, a[0], 1, 1, 1))
         for view in range(1, 50):
+            if view == 7:
+                self.call(a, "stat-write", HEADER.pack(a[0], view, 1) + rating, 403)
+                info = accounts.LISTING.pack(0, 4, 0, 0, 0, 8, 1, *([0] * 15), b"")
+                sid = self.db.request("matches/create", a[1] + info)[1]
             if view == 10:
                 self.db.request("matches/delete", a[1] + sid)
             self.call(visitor, "stat-write", HEADER.pack(visitor[0], view, 1) + rating)

@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS inbox ON messages(recipient,id);
 CREATE TABLE IF NOT EXISTS squads (
     id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE UNIQUE, captain INTEGER UNIQUE);
+CREATE TABLE IF NOT EXISTS squad_profiles (
+    squad INTEGER PRIMARY KEY, tag TEXT, motto TEXT, description TEXT, url TEXT, language INTEGER);
 CREATE TABLE IF NOT EXISTS members (player INTEGER PRIMARY KEY, squad INTEGER);
 CREATE TABLE IF NOT EXISTS invitations (player INTEGER, squad INTEGER, PRIMARY KEY(player,squad));
 CREATE TABLE IF NOT EXISTS participation (
@@ -24,7 +26,7 @@ CREATE TABLE IF NOT EXISTS participation (
 CREATE INDEX IF NOT EXISTS played ON participation(player,seen);
 """
 
-ACTIONS = league.ACTIONS | title_stats.ACTIONS | {"teams", "recent", "create-team", "mail", "roster", "request-id", "accept-id", "remove-id", "presence", "friends", "request", "accept", "remove", "message", "inbox",
+ACTIONS = league.ACTIONS | title_stats.ACTIONS | {"create-profile", "edit-profile", "team-profile", "teams", "recent", "create-team", "mail", "roster", "request-id", "accept-id", "remove-id", "presence", "friends", "request", "accept", "remove", "message", "inbox",
            "squad", "create", "invite", "join", "leave", "players", "stats"}
 
 
@@ -32,7 +34,7 @@ def request(db, action, owner, body, now):
     if action not in ACTIONS:
         return 404, ""
     reads = {"roster", "friends", "players", "inbox", "squad", "stats", "teams", "recent", "mail",
-             "record", "board", "stat-read", "directory", "recruiters", "members", "calendar", "event", "competitions"}
+             "record", "board", "stat-read", "team-profile", "directory", "recruiters", "members", "calendar", "event", "competitions"}
     db.execute("BEGIN" if action in reads else "BEGIN IMMEDIATE")
     row = db.execute("""SELECT account,length(verifier)=0 FROM sessions JOIN accounts ON id=account
                         WHERE digest=? AND expires>?""", (owner, now)).fetchone()
@@ -42,12 +44,12 @@ def request(db, action, owner, body, now):
     if guest:
         # The title starts these services on sign-in and submits a snapshot
         # after every game. Acknowledge without creating a player history.
-        if action in {"stat-write", "team-win", "round-wins", "teams", "roster", "mail", "recent", "calendar"}:
+        if action in {"stat-write", "team-win", "round-wins", "teams", "team-profile", "roster", "mail", "recent", "calendar"}:
             return 200, b""
         if action not in {"stat-read", "board", "presence", "directory", "competitions", "recruiters"}:
             return 403, "Sign in with a saved account to use this feature."
     if action in title_stats.ACTIONS:
-        return title_stats.request(db, action, me, body, now)
+        return title_stats.request(db, action, me, body, now, owner)
     try:
         text = body.decode("ascii")
     except UnicodeError:
@@ -106,12 +108,18 @@ def request(db, action, owner, body, now):
                           WHERE player=?""", (me,)).fetchone()
     if action in league.ACTIONS:
         return league.request(db, action, me, squad, text, now)
-    if action == "teams":
+    if action in ("teams", "team-profile"):
         if not squad:
             return 200, b""
         size = db.execute("SELECT COUNT(*) FROM members WHERE squad=?", (squad[0],)).fetchone()[0]
-        return 200, struct.pack("<Q24sII", 0xFE00000000000000 | squad[0], squad[1].encode(),
-                                1 if me == squad[2] else 0, size)
+        data = struct.pack("<Q24sII", 0xFE00000000000000 | squad[0], squad[1].encode(),
+                           1 if me == squad[2] else 0, size)
+        if action == "team-profile":
+            profile = db.execute("SELECT tag,motto,description,url,language FROM squad_profiles WHERE squad=?",
+                                 (squad[0],)).fetchone()
+            if profile:
+                data += struct.pack("<9s256s256s256sB", *(s.encode() for s in profile[:4]), profile[4])
+        return 200, data
     if action == "squad":
         if squad:
             rows = db.execute("SELECT player,tag FROM members JOIN accounts ON player=id WHERE squad=? ORDER BY tag",
@@ -120,6 +128,23 @@ def request(db, action, owner, body, now):
                                                      for uid, tag in rows)
         rows = db.execute("SELECT name FROM invitations JOIN squads ON squad=id WHERE player=? LIMIT 50", (me,))
         return 200, "Invitations\n" + ("\n".join(r[0] for r in rows) or "None")
+    profile = None
+    if action in ("create-profile", "edit-profile"):
+        fields = text.split("\n")
+        if (len(fields) != 6 or fields[5] not in ("0", "1", "2", "3", "4")
+                or len(fields[0]) > 15 or len(fields[1]) > 8
+                or any(len(x) > 255 or (x and not x.isprintable()) for x in fields)):
+            return 400, "Invalid squad details."
+        text = fields[0]
+        profile = (*fields[1:5], int(fields[5]))
+        if action == "edit-profile":
+            if not squad or squad[2] != me:
+                return 403, "Only the captain can edit the squad."
+            if text != squad[1][:15]:
+                return 409, "Squad name cannot be changed."
+            db.execute("INSERT OR REPLACE INTO squad_profiles VALUES(?,?,?,?,?,?)", (squad[0], *profile))
+            return 200, "Squad details saved."
+        action = "create"
     if action in ("create", "create-team", "join"):
         if squad:
             return 409, "Leave your current squad first."
@@ -143,6 +168,8 @@ def request(db, action, owner, body, now):
                 return 409, "Squad full."
         db.execute("INSERT INTO members VALUES(?,?)", (me, group))
         db.execute("DELETE FROM invitations WHERE player=?", (me,))
+        if profile:
+            db.execute("INSERT INTO squad_profiles VALUES(?,?,?,?,?,?)", (group, *profile))
         if action == "create-team":
             return 200, struct.pack("<Q24sII", 0xFE00000000000000 | group, text.encode(), 1, 1)
         return 200, "Joined " + text
@@ -159,6 +186,7 @@ def request(db, action, owner, body, now):
                 db.execute("DELETE FROM recruiting WHERE squad=?", (squad[0],))
                 db.execute("""UPDATE challenges SET state='cancelled' WHERE ? IN (home,away)
                               AND state NOT IN ('final','cancelled')""", (squad[0],))
+                db.execute("DELETE FROM squad_profiles WHERE squad=?", (squad[0],))
                 db.execute("DELETE FROM squads WHERE id=?", (squad[0],))
         return 200, "Left squad."
 

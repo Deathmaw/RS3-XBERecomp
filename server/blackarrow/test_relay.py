@@ -65,6 +65,17 @@ class RelayTests(unittest.TestCase):
         self.assertIn("HostGame    2 sessions    1 hosted", board)
         self.assertNotIn("Visitor", board)
 
+    def test_dedicated_capacity(self):
+        attrs = [0] * 18
+        attrs[2] = 1
+        info = accounts.LISTING.pack(0, 2, 0, 0, *attrs, b"")
+        self.sid = self.db.request("matches/create", self.host + info)[1]
+        self.assertEqual(self.grant(self.host)[0], 1)
+        self.assertEqual(self.grant(self.player)[0], 2)
+        self.assertEqual(self.grant(self.other)[0], 3)
+        extra = self.db.request("guest", b"Extra")[1].split()[1].encode()
+        self.assertEqual(self.relay.grant(extra + self.sid)[0], 409)
+
     def test_datagrams(self):
         host, client = self.peer(), self.peer()
         h, c = self.grant(self.host), self.grant(self.player)
