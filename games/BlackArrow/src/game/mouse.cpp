@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cwchar>
 #include <cstdio>
 #include <string>
 #include <unordered_map>
@@ -48,6 +49,7 @@ bool Readable(uint32_t a, uint32_t n) { return a >= 0x10000 && mem::IsCommitted(
 // the inventory wheel's first opening (perf log, 2026-12-13). So a scan looks for every name the hooks use (kKnown)
 // not looked for yet, at once, by their first two letters
 const char* const kKnown[] = {
+    "GameReplicationInfo", "TeamID", "m_aTeamScore", "m_strGameResultMsg",
     "PlayerReplicationInfo", "m_iRoundsWon", "Rotation", "Level", "Pauser", "Pawn", "ViewTarget", "FovAngle", "DefaultFOV", "m_CurrentCircumstantialAction",
     "m_Door", "aQueryTarget", "bHasAction", "bInRange",
     "m_fWalkingSpeed", "m_fCrouchedWalkingSpeed", "XLevel", "m_bIsDeadBody", "MovementAnims", "CollisionHeight",
@@ -287,6 +289,39 @@ struct RoundResult {
     std::chrono::steady_clock::time_point until{}, next{};
     std::future<live::MatchReply> pending;
     uint32_t submitted = 0;
+    bool teamResult = false;
+    // Team rounds use the result message and team score in GameReplicationInfo.
+    // TeamID 2 (green) and 3 (red) correspond to score slots 0 and 1.
+    bool TeamResult(uint8_t* base, uint32_t controller, uint32_t info) {
+        auto at = Offset(base, controller, "GameReplicationInfo");
+        if (!at || !Readable(controller, at + 4)) return false;
+        auto game = X86_MEM32(controller + at);
+        if (!game || !info) return false;
+        auto message = Offset(base, game, "m_strGameResultMsg");
+        auto score = Offset(base, game, "m_aTeamScore");
+        auto team = Offset(base, info, "TeamID");
+        if (!message || !score || !team || !Readable(game, message + 8) ||
+            !Readable(game, score + 8) || !Readable(info, team + 4)) return false;
+        auto result = X86_MEM32(game + message);
+        auto length = X86_MEM32(game + message + 4);
+        if (length < 2 || length > 64 || !Readable(result, 2 * length)) return false;
+        auto matches = [&](const wchar_t* label) {
+            return length == std::wcslen(label) + 1 && !std::memcmp(base + result, label, length * 2);
+        };
+        unsigned winner = matches(L"GreenTeamWonRound") ? 2 : matches(L"RedTeamWonRound") ? 3 : 0;
+        if (!winner) return false;
+        auto green = X86_MEM32(game + score), red = X86_MEM32(game + score + 4);
+        teamResult = true;
+        if (submitted || X86_MEM32(info + team) != winner || green > 10000 || red > 10000 ||
+            !(winner == 2 ? green : red)) return true;
+        uint32_t round = green + red;
+        std::string body(reinterpret_cast<const char*>(&room), 8);
+        body.append(reinterpret_cast<const char*>(&round), 4);
+        pending = live::CommunityRequest(L"team-win", std::move(body));
+        submitted = round;
+        return true;
+    }
+
     void Poll(uint8_t* base, uint32_t controller) {
         using namespace std::chrono;
         if (!room) return;
@@ -301,7 +336,8 @@ struct RoundResult {
         if (pending.valid()) {
             if (pending.wait_for(seconds(0)) != std::future_status::ready) return;
             auto result = pending.get();
-            LOGR("Live statistics: rounds won %u, status %u", submitted, result.status);
+            LOGR("Live statistics: %s %u, status %u", teamResult ? "team victory in round" : "rounds won",
+                 submitted, result.status);
             if (result.status != 200) {
                 submitted = 0;
                 next = now + seconds(2);
@@ -311,6 +347,7 @@ struct RoundResult {
         auto at = Offset(base, controller, "PlayerReplicationInfo");
         if (!at || !Readable(controller, at + 4)) return;
         auto info = X86_MEM32(controller + at);
+        if (TeamResult(base, controller, info) || teamResult) return;
         auto offset = info ? Offset(base, info, "m_iRoundsWon") : 0;
         if (!offset || !Readable(info, offset + 4)) return;
         auto wins = X86_MEM32(info + offset);

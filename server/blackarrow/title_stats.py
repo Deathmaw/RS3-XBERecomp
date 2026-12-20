@@ -4,13 +4,17 @@ import math
 import struct
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS team_wins (
+    player INTEGER, match BLOB, round INTEGER, PRIMARY KEY(player, match, round));
 CREATE TABLE IF NOT EXISTS round_wins (
     player INTEGER, match BLOB, wins INTEGER NOT NULL, PRIMARY KEY(player, match));
 CREATE TABLE IF NOT EXISTS title_stats (
     player INTEGER, view INTEGER, period TEXT, field INTEGER, kind INTEGER, value NUMERIC,
     PRIMARY KEY(view, period, player, field));
 """
-ACTIONS = {"round-wins", "record", "board", "stat-read", "stat-write"}
+ACTIONS = {"team-win", "round-wins", "record", "board", "stat-read", "stat-write"}
+# Match directory game type IDs, distinct from the title's statistic keys.
+TEAM_MODES = {7, 9, 10}  # Team Survival, Total Conquest, Retrieval
 HEADER = struct.Struct("<QII")
 FIELD = struct.Struct("<H2xI8s")
 BOARD = struct.Struct("<QIIII")
@@ -51,23 +55,30 @@ def fields(db, view, bucket, uid, keys, rank, total):
 
 def request(db, action, me, body, now):
     try:
-        if action == "round-wins":
-            sid, wins = struct.unpack("<8sI", body)
-            if not 1 <= wins <= 10000:
+        if action in ("round-wins", "team-win"):
+            sid, count = struct.unpack("<8sI", body)
+            if not 1 <= count <= 10000:
                 return 400, ""
-            if not db.execute("""SELECT 1 FROM participation p JOIN matches m ON m.id=p.match
-                              WHERE p.player=? AND p.match=? AND m.expires>?""", (me, sid, now)).fetchone():
+            member = db.execute("""SELECT p.mode FROM participation p JOIN matches m ON m.id=p.match
+                                   WHERE p.player=? AND p.match=? AND m.expires>?""", (me, sid, now)).fetchone()
+            if not member or (member[0] in TEAM_MODES) != (action == "team-win"):
                 return 403, ""
+            if action == "team-win":
+                # One credit per round won while on the winning side. Joining
+                # late or switching sides never awards earlier team wins.
+                db.execute("INSERT OR IGNORE INTO team_wins VALUES(?,?,?)", (me, sid, count))
+                return 200, ""
             # The scoreboard is cumulative for the lobby. Replaying a result,
             # reconnecting or receiving an older update cannot add a win.
             db.execute("""INSERT INTO round_wins VALUES(?,?,?)
                           ON CONFLICT(player,match) DO UPDATE SET wins=MAX(wins,excluded.wins)""",
-                       (me, sid, wins))
+                       (me, sid, count))
             return 200, ""
         if action == "record":
             values = dict(db.execute("""SELECT field,value FROM title_stats
                                      WHERE player=? AND view=4 AND period='all'""", (me,)))
             wins = db.execute("SELECT COALESCE(SUM(wins),0) FROM round_wins WHERE player=?", (me,)).fetchone()[0]
+            wins += db.execute("SELECT COUNT(*) FROM team_wins WHERE player=?", (me,)).fetchone()[0]
             rank = next((i for i, row in enumerate(ranking(db, 4, "all"), 1) if row[0] == me), None)
             return 200, (f"Adversarial   Rank {rank or '-'}   ELO {int(values.get(60, 0))}\n"
                          f"Kills {values.get(25, 0)}   Deaths {values.get(26, 0)}   Rounds won {wins}")

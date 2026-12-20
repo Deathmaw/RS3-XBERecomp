@@ -64,6 +64,25 @@ class NativeTests(unittest.TestCase):
         self.assertIn("#1   Wins 1   Losses 0", self.call(a, "event", code))
         self.assertIn("#2   Wins 0   Losses 1", self.call(b, "event", code))
 
+    def test_team_round_credit(self):
+        a, b = self.Alpha, self.Bravo
+        info = accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b"")
+        for i, mode in enumerate((7, 9, 10), 1):
+            sid = self.db.request("matches/create", a[1] + info)[1]
+            report = sid + struct.pack("<I", 3)
+            self.call(a, "team-win", report, 403)
+            with closing(sqlite3.connect(self.db.path)) as db, db:
+                db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, a[0], 1, mode, 1))
+            self.call(b, "team-win", report, 403)
+            self.call(a, "round-wins", report, 403)
+            self.call(a, "team-win", report)
+            self.call(a, "team-win", report)
+            self.assertIn(f"Rounds won {i}", self.call(a, "record"))
+            self.assertIn("Rounds won 0", self.call(b, "record"))
+            self.call(a, "team-win", sid + struct.pack("<I", 0), 400)
+            self.db.request("matches/delete", a[1] + sid)
+            self.call(a, "team-win", report, 403)
+
     def test_survival_wire_format(self):
         # The title sends doubles for both play time and ELO, and a
         # separate signed 64-bit score used by the native ranking display.
