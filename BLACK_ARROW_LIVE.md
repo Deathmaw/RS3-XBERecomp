@@ -15,11 +15,11 @@ The original title uses `/v1/matches/rs3/` on the same server. Black Arrow keeps
 
 Use a registered account to save progress. From **Xbox Live**, select a recent player and send a friend request. The other player can accept it in **Friends**. Requests, accepted friends, removals and presence use the same account in both games. In Black Arrow, look under **Community > Friends**.
 
-Open **Xbox Live > Statistics** to browse overall co-op, Mission, Terrorist Hunt, overall adversarial, Survival, Sharpshooter, Team Survival and dedicated server statistics. Select a player for details. The server ranks players by the game's rating within each category and period. Adversarial modes share one rating and use total adversarial kills to break ties. **F10 > Xbox Live > Stats** counts sessions for the current game, including lobbies.
+Open **Xbox Live > Statistics** to browse overall co-op, Mission, Terrorist Hunt, overall adversarial, Survival, Sharpshooter, Team Survival and dedicated server statistics. Select a player for details. The server ranks players by the game's rating within each category and period. Adversarial modes share one rating and use total adversarial kills to break ties. **F10 > Xbox Live > Stats** shows your lifetime adversarial rank, Elo, kills, deaths and rounds won above the session counts. Wins come from the replicated scoreboard. The original leaderboards display the rating and combat statistics.
 
 Restart the updated Python service once with the existing database. It adds a separate Rainbow Six 3 statistics table automatically. Black Arrow scores stay intact. Earlier rounds without uploaded statistics cannot be recovered. Both titles use the same server address.
 
-Two local clients verified Sharpshooter uploads, leaderboard details and friend requests. Downloads and unattended dedicated hosting for the original game remain untested. The Black Arrow feature notes below apply to Black Arrow unless stated otherwise.
+Two local clients verified Sharpshooter uploads, leaderboard details and friend requests. In three Survival rounds a test helper positioned the players, and the game handled firing, damage and scoring. The winner recorded two kills, one death and two round wins. The other player recorded one kill, two deaths and one round win. Both the Survival and overall adversarial boards ranked the winner first. Downloads and unattended dedicated hosting for the original game remain untested. The Black Arrow feature notes below apply to Black Arrow unless stated otherwise.
 
 This is an independent development service. Use a new password unique to this service. Never enter Microsoft or Xbox credentials.
 

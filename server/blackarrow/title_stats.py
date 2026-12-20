@@ -131,6 +131,21 @@ def fields(db, view, bucket, uid, keys, rank, total, record=None, rs3=False):
     return b"".join(encode(k, values.get(k, (3 if k in doubles else 1, 0))) for k in keys)
 
 
+def adversarial_record(db, me, rs3):
+    game = b"\x81" if rs3 else b"\x80"
+    table = "rs3_stats" if rs3 else "title_stats"
+    values = dict(db.execute(f"""SELECT field,value FROM {table}
+                            WHERE player=? AND view=4 AND period='all'""", (me,)))
+    wins = db.execute("""SELECT COALESCE(SUM(wins),0) FROM round_wins
+                         WHERE player=? AND substr(match,1,1)=?""", (me, game)).fetchone()[0]
+    wins += db.execute("""SELECT COUNT(*) FROM team_wins
+                          WHERE player=? AND substr(match,1,1)=?""", (me, game)).fetchone()[0]
+    rank = next((i for i, row in enumerate(ranking(db, 4, "all", rs3), 1) if row[0] == me), None)
+    rating, kills = (8000, 7000) if rs3 else (60, 25)
+    return (f"Adversarial   Rank {rank or '-'}   ELO {int(values.get(rating, 0))}\n"
+            f"Kills {values.get(kills, 0)}   Deaths {values.get(kills + 1, 0)}   Rounds won {wins}")
+
+
 def request(db, action, me, body, now, owner, rs3=False):
     views = range(1, 10) if rs3 else VIEWS
     solo = () if rs3 else SOLO
@@ -141,9 +156,11 @@ def request(db, action, me, body, now, owner, rs3=False):
             sid, count = struct.unpack("<8sI", body)
             if not 1 <= count <= 10000:
                 return 400, ""
-            member = db.execute("""SELECT p.mode FROM participation p JOIN matches m ON m.id=p.match AND substr(m.id,1,1)=x'80'
-                                   WHERE p.player=? AND p.match=? AND m.expires>?""", (me, sid, now)).fetchone()
-            if not member or (member[0] in TEAM_MODES) != (action == "team-win"):
+            member = db.execute("""SELECT p.mode FROM participation p JOIN matches m ON m.id=p.match AND substr(m.id,1,1)=?
+                                   WHERE p.player=? AND p.match=? AND m.expires>?""", (game, me, sid, now)).fetchone()
+            if not member or (rs3 and member[0] not in (6, 7, 8)):
+                return 403, ""
+            if (member[0] in TEAM_MODES) != (action == "team-win"):
                 return 403, ""
             if action == "team-win":
                 # One credit per round won while on the winning side. Joining
@@ -157,13 +174,7 @@ def request(db, action, me, body, now, owner, rs3=False):
                        (me, sid, count))
             return 200, ""
         if action == "record":
-            values = dict(db.execute("""SELECT field,value FROM title_stats
-                                     WHERE player=? AND view=4 AND period='all'""", (me,)))
-            wins = db.execute("SELECT COALESCE(SUM(wins),0) FROM round_wins WHERE player=?", (me,)).fetchone()[0]
-            wins += db.execute("SELECT COUNT(*) FROM team_wins WHERE player=?", (me,)).fetchone()[0]
-            rank = next((i for i, row in enumerate(ranking(db, 4, "all"), 1) if row[0] == me), None)
-            return 200, (f"Adversarial   Rank {rank or '-'}   ELO {int(values.get(60, 0))}\n"
-                         f"Kills {values.get(25, 0)}   Deaths {values.get(26, 0)}   Rounds won {wins}")
+            return 200, adversarial_record(db, me, rs3)
         if action == "board":
             anchor, start, count, view, n = BOARD.unpack_from(body)
             if not (1 <= count <= 20 and 1 <= n <= 20 and view in views):

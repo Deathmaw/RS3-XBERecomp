@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS participation (
 CREATE INDEX IF NOT EXISTS played ON participation(player,seen);
 """
 
-RS3_ACTIONS = {"rs3/" + name for name in ("stat-read", "stat-write", "board", "stats")}
+RS3_ACTIONS = {"rs3/" + name for name in ("stat-read", "stat-write", "board", "stats", "record", "round-wins", "team-win")}
 ACTIONS = RS3_ACTIONS | league.ACTIONS | title_stats.ACTIONS | {"create-profile", "edit-profile", "team-profile", "teams", "recent", "create-team", "mail", "roster", "request-id", "accept-id", "remove-id", "presence", "friends", "request", "accept", "remove", "message", "inbox",
            "squad", "create", "invite", "join", "leave", "players", "stats"}
 
@@ -109,7 +109,10 @@ def request(db, action, owner, body, now):
                  for rank, (tag, total, hosts) in enumerate(rows, 1)]
         total, hosts = db.execute("SELECT COUNT(*),COALESCE(SUM(hosted),0) FROM participation WHERE player=? AND substr(match,1,1)=?",
                                   (me, game)).fetchone()
-        return 200, f"You    {total} sessions    {hosts} hosted\n\n" + ("\n".join(lines) or "No shared sessions yet.")
+        summary = ""
+        if rs3:
+            summary = title_stats.adversarial_record(db, me, rs3) + "\n\n"
+        return 200, summary + f"You    {total} sessions    {hosts} hosted\n\n" + ("\n".join(lines) or "No shared sessions yet.")
 
     squad = db.execute("""SELECT id,name,captain FROM squads JOIN members ON squad=id
                           WHERE player=?""", (me,)).fetchone()

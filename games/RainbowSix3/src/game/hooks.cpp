@@ -462,13 +462,15 @@ LIVE_FRIEND(003879F3, Answer, !logon.connected)
 LIVE_FRIEND(00387A1F, MuteList, !logon.connected || X86_MEM32(ctx.esp) != 0x16219F)
 #undef LIVE_FRIEND
 
+void WatchRoundResult();  // mouse.cpp
+
 // After sign-out there is no SDK statistics object to call.
 #define LIVE_STAT(address, words, expression) \
     X86_FUNC(sub_##address) { \
         ctx.eax = logon.connected ? (expression) : 0x80150005; \
         ctx.esp += 4 * (words + 1); \
     }
-LIVE_STAT(00387AAD, 4, stats::Personal(base, ctx.esp + 4, true))
+LIVE_STAT(00387AAD, 4, stats::Personal(base, ctx.esp + 4, true, WatchRoundResult))
 LIVE_STAT(00387AB8, 4, stats::Personal(base, ctx.esp + 4, false))
 LIVE_STAT(00387AC3, 5, stats::Details(base, ctx.esp + 4))
 LIVE_STAT(00387AD2, 8, stats::Board(base, ctx.esp + 4))

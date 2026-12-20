@@ -254,6 +254,36 @@ class NativeTests(unittest.TestCase):
                 result = self.call(a, "rs3/board", BOARD.pack(0, 1, 7, view, 2) + struct.pack("<HH", key, 65535))
                 self.assertEqual(result[28:], field + encode(65535, (1, 1)))
 
+    def test_rs3_survival_round_credit(self):
+        a, b = self.Alpha, self.Bravo
+        info = accounts.LISTING.pack(1, 1, 0, 0, 0, 6, *([0] * 16), b"")
+        sid = self.db.request("matches/rs3/create", a[1] + info)[1]
+        first = sid + struct.pack("<I", 1)
+        self.call(a, "rs3/round-wins", first, 403)
+        with closing(sqlite3.connect(self.db.path)) as db, db:
+            for uid, _ in (a, b):
+                db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, uid, int(uid == a[0]), 6, 1))
+        self.call(a, "round-wins", first, 403)
+        self.call(a, "rs3/team-win", first, 403)
+        # The replicated total can arrive after the stat write. Clients
+        # report previous wins again, including after losing a round.
+        for player, wins in ((b, 1), (a, 1), (b, 1), (a, 1), (b, 1), (b, 2), (b, 1)):
+            self.call(player, "rs3/round-wins", sid + struct.pack("<I", wins))
+        for player, kills, deaths, rating in ((a, 1, 2, 985.334), (b, 2, 1, 1014.666)):
+            body = HEADER.pack(player[0], 4, 5)
+            for key in (4000, 7000):
+                body += encode(key, (1, kills)) + encode(key + 1, (1, deaths))
+            self.call(player, "rs3/stat-write", body + encode(8000, (3, rating)))
+        self.db.request("matches/rs3/delete", a[1] + sid)
+        self.db = accounts.Accounts(self.db.path)
+        self.call(a, "rs3/round-wins", first, 403)
+        for player, rank, kills, deaths in ((a, 2, 1, 2), (b, 1, 2, 1)):
+            record = self.call(player, "rs3/record")
+            self.assertIn(f"Rank {rank}", record)
+            self.assertIn(f"Kills {kills}   Deaths {deaths}   Rounds won {kills}", record)
+            self.assertIn(record, self.call(player, "rs3/stats"))
+            self.assertIn("Rounds won 0", self.call(player, "record"))
+
     def test_team_round_credit(self):
         a, b = self.Alpha, self.Bravo
         info = accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b"")

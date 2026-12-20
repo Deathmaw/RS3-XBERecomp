@@ -23,6 +23,7 @@
 
 
 #include "app/app.h"
+#include "xdk/live_round.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "gpu/screen2d.h"
@@ -46,7 +47,8 @@ bool Readable(uint32_t a, uint32_t n) { return a >= 0x10000 && mem::IsCommitted(
 // every name the hooks use (kKnown, the same as Black Arrow's; one this game lacks is left) not looked for yet, at
 // once, by their first two letters
 const char* const kKnown[] = {
-    "Rotation", "Level", "Pauser", "Pawn", "ViewTarget", "FovAngle", "DefaultFOV", "m_CurrentCircumstantialAction",
+    "GameReplicationInfo", "TeamID", "m_aTeamScore", "m_strGameResultMsg",
+    "PlayerReplicationInfo", "m_iRoundsWon", "Rotation", "Level", "Pauser", "Pawn", "ViewTarget", "FovAngle", "DefaultFOV", "m_CurrentCircumstantialAction",
     "m_Door", "aQueryTarget", "bHasAction", "bInRange",
     "m_fWalkingSpeed", "m_fCrouchedWalkingSpeed", "XLevel", "m_bIsDeadBody", "MovementAnims", "CollisionHeight",
     "CrouchHeight", "Velocity", "m_fPeeking", "m_bPeekRight", "m_bWantsToPeek", "m_bAim", "m_bPeekingTransition",
@@ -296,6 +298,9 @@ void PadLookPerSecond(uint8_t* base, uint32_t controller) {
     }
 }
 
+static live::RoundResult<Offset, Readable> roundResult;
+void WatchRoundResult() { roundResult.Watch(); }
+
 X86_EXTERN_FUNC(__imp__sub_0016CC20);
 X86_FUNC(sub_0016CC20) {
     uint32_t viewport = ctx.ecx, reset = X86_MEM32(ctx.esp + 4);
@@ -308,6 +313,7 @@ X86_FUNC(sub_0016CC20) {
     uint32_t controller = Readable(player + kActor, 4) ? X86_MEM32(player + kActor) : 0;
     if (!Readable(controller, 0x400)) return;
     Learn(base, controller);
+    roundResult.Poll(base, controller);
     PadLookPerSecond(base, controller);
 
     // a game menu has the mouse: the front end (it draws 3D, but its controller has no pawn), the pause menu (the
