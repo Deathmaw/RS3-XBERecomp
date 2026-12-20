@@ -130,6 +130,26 @@ class NativeTests(unittest.TestCase):
         self.call(b, "create", b"New Team")
         self.assertEqual(len(self.call(b, "team-profile")), 40)
 
+    def test_squad_logo(self):
+        a, b = self.Alpha, self.Bravo
+        profile = b"Red Team\nCREW\nTogether\nReady\nexample.org\n2\n"
+        self.call(a, "request", b"Bravo")
+        self.call(b, "accept", b"Alpha")
+        self.call(a, "create-profile", profile + b"0b1415143c14")
+        self.call(a, "invite", b"Bravo")
+        self.call(b, "join", b"Red Team")
+        self.call(b, "edit-profile", profile + b"000000000000", 403)
+        for bad in (b"0c0000000000", b"001500000000", b"000016000000",
+                    b"000000150000", b"000000003d00", b"000000000015", b"nothex"):
+            self.call(a, "edit-profile", profile + bad, 400)
+        self.call(a, "edit-profile", profile.replace(b"CREW", b"CREWS") + b"000000000000", 400)
+        self.db = accounts.Accounts(self.db.path)
+        old = self.call(b, "team-profile")
+        self.assertEqual(len(old), 818)
+        self.assertEqual(self.call(b, "team-profile", b"logo"), old + bytes.fromhex("0b1415143c14"))
+        self.call(a, "edit-profile", profile + b"000000000000")
+        self.assertEqual(self.call(b, "team-profile", b"logo"), old + bytes(6))
+
     def test_ranking_categories(self):
         a, b = self.Alpha, self.Bravo
         guest, token, _ = self.db.request("guest", b"Visitor")[1].split()

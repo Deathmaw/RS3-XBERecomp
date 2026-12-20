@@ -45,16 +45,35 @@ Restart the updated Python service to add the tables to the existing database. S
 - **Friends** shows accepted friends, their presence and incoming or outgoing requests. Accept, decline and remove use the community account. Only accepted friends see presence.
 - **Inbox** shows the newest 25 messages. Select a sender to read the message. The server stores messages as plain text.
 - **Players** uses the current game's recent players. When empty, the list loads up to 30 players from shared Live sessions at sign-in.
-- **My Squad** shows the squad and member list. Each saved account can belong to one squad. Open **My Squad** without a membership, use the on-screen keyboard to enter a 3 to 15 character name and select **Accept** on the creation form. Sign out and back in to refresh membership. The service saves the captain, name, tag (up to eight characters), motto, description, website and language. Use printable ASCII for text. Only the captain can change the profile. The squad name is fixed and custom logos are not saved.
+- **My Squad** shows the squad and member list. Each saved account can belong to one squad. Open **My Squad** without a membership, use the on-screen keyboard to enter a 3 to 15 character name and select **Accept** on the creation form. Sign out and back in to refresh membership. The service saves the captain, name, tag (up to four characters), motto, description, website and language. Use printable ASCII for text. Only the captain can change the profile. The squad name is fixed. Select **Logo** to choose the base shape, pattern, symbol and their colours, return to the creation form and select **Accept**. The service stores six menu choices. The game renders the emblem with its own graphics. Older profiles without a saved emblem use the default star.
 - **Statistics** uses the title's own stat views and player breakdowns. The service accepts the game's numeric snapshots for co-op (views 1-3), adversarial (4-6), dedicated (7-9) and single player (10-49, four categories per map). Lifetime, ISO week and calendar month use UTC. Single-player boards sort by score. Other player boards sort by rating, then adversarial kills where applicable, then gamertag. Only accounts with data appear. Saved accounts can submit single-player results while signed in. Multiplayer submissions require a current match with shared relay traffic, except that a Mission or Terrorist Hunt host can play alone and a dedicated host can record uptime without players. Repeating a snapshot replaces it. The game submits client-reported results. The service does not independently simulate or verify combat.
 - Highlight **Statistics** on the Xbox Live main menu and press **X** for your lifetime adversarial rank, Elo, kills, deaths and rounds won. Press **A** on Statistics for the original leaderboards. The original Survival board displays whole-number Elo. Ranking uses the full rating.
 - Survival wins come from the player's replicated scoreboard. The service keeps the highest reported win count per account and lobby and sums those counts across lobbies. Repeated reads of the same count cannot add wins. A counter reset within the same listing can undercount later wins. Team Survival, Total Conquest and Retrieval use the replicated winning side and both teams' scores. Each winning player receives one credit per listing and scored round, including after a respawn. The server ignores duplicate reports. If the game resets the team scores without creating a new listing, round numbers can repeat and later wins can be missed.
 
-A signed-in Subway Station Terrorist Hunt win submitted a score of 58,317 to both single-player boards. The failed attempt sent no score. On Athens, Mission and Terrorist Hunt results populated separate co-op counters and a combined total. Stay connected through the debriefing to submit results. These local tests used temporary positioning controls and gamepad inputs. The game calculated the scores.
+A signed-in Subway Station Terrorist Hunt win submitted a score of 58,317 to both single-player boards. The failed attempt sent no score. On Athens, Mission and Terrorist Hunt results populated separate co-op counters and a combined total. Stay connected through the debriefing to submit results. Two signed-in local clients won both Athens modes. Each received one Terrorist Hunt win, one Mission win and two combined wins on the lifetime, weekly and monthly boards. On Mission, enter the market and ruins in order, wait for the bomb objective, then hold **A** on the bomb until the disarm finishes. An early disarm in a test that skipped the checkpoints left the objective stuck. Tests used temporary positioning, damage protection and gamepad inputs. The game calculated and submitted the results.
 
 **Dedicated hosting** uses the game itself. Start the Python service, sign in with a saved account and open **Create Match**. Choose an adversarial mode such as Survival, set **Server Type** to **Dedicated**, select the maps and accept. The game restarts and publishes a lobby automatically. Use other accounts to join through **Quick Match**. The host has server controls and takes no player slot. Press **B** and confirm to shut down. Allow the old listing to expire if it remains visible after shutdown.
 
-Two local players joined a dedicated Survival round. The host submitted uptime after five minutes and another client saw it on the Dedicated leaderboard. Guest hosting across the restart and unattended operation remain unverified.
+Two local players joined a dedicated Survival round. The host submitted uptime after five minutes and another client saw it on the Dedicated leaderboard. A cold launch from a saved restart also published a Survival lobby and accepted a Quick Match player.
+
+#### Start a dedicated host without menu input
+
+Use a separate game folder, a saved account and the same Windows user for setup and later starts. Run the Live service first. The examples use the local test build. Replace the folder as needed.
+
+1. Open the game and sign in. Before accepting a dedicated map list, run the following from the repository root. Leave the terminal open.
+
+   ```powershell
+   py -3 server/blackarrow/dedicated.py record build/BlackArrow-Live-Accounts/BlackArrow
+   ```
+
+2. Accept the map list. Wait for the recorder to report the host gamertag and check the Live log for **Create game**. Keep the local HDD and settings together. The file `hdd/dedicated.bin` is a private copy of the game's restart data. Only use your own local recording. Record again after changing the host configuration or updating the game.
+3. With that copy of Black Arrow closed, run the following to start the host. The command can run at Windows sign-in in a logged-in desktop session.
+
+   ```powershell
+   py -3 server/blackarrow/dedicated.py start build/BlackArrow-Live-Accounts/BlackArrow
+   ```
+
+Use the same `--instance 2` suffix on both commands if the game was launched with that switch. The launcher starts the graphical game once. It does not install a service, start the backend, monitor uptime or recover from crashes. Confirm publication in the Live log. Guest hosting across restarts remains unverified.
 
 Two local clients verified Team Survival by elimination and Total Conquest and Retrieval by sudden-death tiebreaks. In separate objective tests on Plaza, Green won each game 1-0 with zero kills. The tests used temporary positioning controls and the game's normal interactions. Larger teams still need testing.
 

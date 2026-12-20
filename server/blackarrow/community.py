@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS inbox ON messages(recipient,id);
 CREATE TABLE IF NOT EXISTS squads (
     id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE UNIQUE, captain INTEGER UNIQUE);
+CREATE TABLE IF NOT EXISTS squad_logos (
+    squad INTEGER PRIMARY KEY, choices BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS squad_profiles (
     squad INTEGER PRIMARY KEY, tag TEXT, motto TEXT, description TEXT, url TEXT, language INTEGER);
 CREATE TABLE IF NOT EXISTS members (player INTEGER PRIMARY KEY, squad INTEGER);
@@ -119,6 +121,10 @@ def request(db, action, owner, body, now):
                                  (squad[0],)).fetchone()
             if profile:
                 data += struct.pack("<9s256s256s256sB", *(s.encode() for s in profile[:4]), profile[4])
+                if text == "logo":
+                    logo = db.execute("SELECT choices FROM squad_logos WHERE squad=?", (squad[0],)).fetchone()
+                    if logo:
+                        data += logo[0]
         return 200, data
     if action == "squad":
         if squad:
@@ -128,13 +134,19 @@ def request(db, action, owner, body, now):
                                                      for uid, tag in rows)
         rows = db.execute("SELECT name FROM invitations JOIN squads ON squad=id WHERE player=? LIMIT 50", (me,))
         return 200, "Invitations\n" + ("\n".join(r[0] for r in rows) or "None")
-    profile = None
+    profile = logo = None
     if action in ("create-profile", "edit-profile"):
         fields = text.split("\n")
-        if (len(fields) != 6 or fields[5] not in ("0", "1", "2", "3", "4")
+        if (len(fields) not in (6, 7) or fields[5] not in ("0", "1", "2", "3", "4")
                 or len(fields[0]) > 15 or len(fields[1]) > 8
                 or any(len(x) > 255 or (x and not x.isprintable()) for x in fields)):
             return 400, "Invalid squad details."
+        if len(fields) == 7:
+            if len(fields[1]) > 4 or not re.fullmatch("[0-9a-fA-F]{12}", fields[6]):
+                return 400, "Invalid logo or tag."
+            logo = bytes.fromhex(fields[6])
+            if any(index > limit for index, limit in zip(logo, (11, 20, 21, 20, 60, 20))):
+                return 400, "Invalid logo choice."
         text = fields[0]
         profile = (*fields[1:5], int(fields[5]))
         if action == "edit-profile":
@@ -143,6 +155,8 @@ def request(db, action, owner, body, now):
             if text != squad[1][:15]:
                 return 409, "Squad name cannot be changed."
             db.execute("INSERT OR REPLACE INTO squad_profiles VALUES(?,?,?,?,?,?)", (squad[0], *profile))
+            if logo is not None:
+                db.execute("INSERT OR REPLACE INTO squad_logos VALUES(?,?)", (squad[0], logo))
             return 200, "Squad details saved."
         action = "create"
     if action in ("create", "create-team", "join"):
@@ -170,6 +184,8 @@ def request(db, action, owner, body, now):
         db.execute("DELETE FROM invitations WHERE player=?", (me,))
         if profile:
             db.execute("INSERT INTO squad_profiles VALUES(?,?,?,?,?,?)", (group, *profile))
+        if logo is not None:
+            db.execute("INSERT INTO squad_logos VALUES(?,?)", (group, logo))
         if action == "create-team":
             return 200, struct.pack("<Q24sII", 0xFE00000000000000 | group, text.encode(), 1, 1)
         return 200, "Joined " + text
@@ -186,6 +202,7 @@ def request(db, action, owner, body, now):
                 db.execute("DELETE FROM recruiting WHERE squad=?", (squad[0],))
                 db.execute("""UPDATE challenges SET state='cancelled' WHERE ? IN (home,away)
                               AND state NOT IN ('final','cancelled')""", (squad[0],))
+                db.execute("DELETE FROM squad_logos WHERE squad=?", (squad[0],))
                 db.execute("DELETE FROM squad_profiles WHERE squad=?", (squad[0],))
                 db.execute("DELETE FROM squads WHERE id=?", (squad[0],))
         return 200, "Left squad."

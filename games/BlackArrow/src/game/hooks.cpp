@@ -985,14 +985,14 @@ X86_FUNC(sub_001E3E70) {
 X86_EXTERN_FUNC(__imp__sub_0042A3A8);
 X86_FUNC(sub_0042A3A8) {
     if (!logon.connected) return __imp__sub_0042A3A8(ctx, base);
-    ctx.eax = stats::Begin(base, X86_MEM32(ctx.esp + 24), L"team-profile", {}, 0, 0, 2);
+    ctx.eax = stats::Begin(base, X86_MEM32(ctx.esp + 24), L"team-profile", "logo", 0, 0, 2);
     ctx.esp += 28;
 }
 
 // Original response header followed by optional tag, motto, description, URL and language.
 static constexpr size_t kProfileSize = 40 + 9 + 3 * 256 + 1;
 static bool HasTeam(const std::string& data) {
-    return data.size() == 40 || data.size() == kProfileSize;
+    return data.size() == 40 || data.size() == kProfileSize || data.size() == kProfileSize + 6;
 }
 
 X86_EXTERN_FUNC(__imp__sub_00428DEF);
@@ -1017,7 +1017,7 @@ static uint32_t TeamDetails(uint8_t* base, stats::Task* task, uint32_t out) {
         std::memset(base + out, 0, 0x6A2);
         std::memcpy(base + out, task->data.data(), 8);
         for (unsigned i = 0; i < 15; ++i) X86_MEM16(out + 12 + 2 * i) = uint8_t(task->data[8 + i]);
-        if (task->data.size() == kProfileSize) {
+        if (task->data.size() >= kProfileSize) {
             auto profile = task->data.data() + 40;
             auto copy = [&](unsigned dest, unsigned src, unsigned capacity) {
                 for (unsigned i = 0; i + 1 < capacity && profile[src + i]; ++i)
@@ -1028,7 +1028,15 @@ static uint32_t TeamDetails(uint8_t* base, stats::Task* task, uint32_t out) {
             copy(0x42C, 521, 256);
             X86_MEM16(out + 0x62C) = 19;
             base[out + 0x62E] = uint8_t(profile[777]) <= 4 ? profile[777] : 0;
-            copy(0x62F, 0, 9);
+            copy(0x62F, 0, 5);
+            // Five UTF-16 slots including the terminator, then three
+            // shape/colour pairs. Never pass unchecked indices to the renderer.
+            constexpr uint8_t limits[] = {11, 20, 21, 20, 60, 20};
+            constexpr uint8_t defaults[] = {0, 6, 0, 18, 3, 5};
+            for (unsigned i = 0; i < 6; ++i) {
+                auto id = task->data.size() == kProfileSize + 6 ? uint8_t(profile[778 + i]) : defaults[i];
+                base[out + 0x639 + i] = id <= limits[i] ? id : defaults[i];
+            }
         }
         std::memcpy(base + out + 0x692, task->data.data() + 32, 4);
         std::memcpy(base + out + 0x69E, task->data.data() + 36, 4);

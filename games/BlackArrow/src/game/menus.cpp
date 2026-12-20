@@ -544,7 +544,7 @@ struct League {
                 mail::Show(ctx, base, "Unable to read squad details.");
                 return;
             }
-            // Serialize only the text fields. The 19-byte title extension
+            // The 19-byte title extension
             // starts with a language index and an unaligned UTF-16 tag.
             std::string value;
             auto field = [&](unsigned offset, unsigned capacity) {
@@ -562,7 +562,7 @@ struct League {
             };
             bool tag = X86_MEM16(address + 0x620) == 19;
             unsigned language = tag ? base[address + 0x622] : 0;
-            if (!field(0, 16) || (tag && !field(0x623, 9)) || language > 4) {
+            if (!field(0, 16) || (tag && !field(0x623, 5)) || language > 4) {
                 mail::Show(ctx, base, "Check squad name, tag and language.");
                 return;
             }
@@ -572,6 +572,15 @@ struct League {
                 return;
             }
             value += char('0' + language);
+            if (tag) {
+                value += '\n';
+                constexpr char hex[] = "0123456789abcdef";
+                for (unsigned i = 0; i < 6; ++i) {
+                    auto id = base[address + 0x62D + i];
+                    value += hex[id >> 4];
+                    value += hex[id & 15];
+                }
+            }
             Request(X86_MEM32(squadEditor + 0x14) ? L"edit-profile" : L"create-profile", value);
             return;
         }
