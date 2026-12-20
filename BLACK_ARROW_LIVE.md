@@ -22,6 +22,8 @@ The launcher layout keeps one `settings.toml` beside `RS3Launcher.exe`, one leve
 [xbox_live]
 enabled = false
 appear_offline = false
+direct = true
+upnp = false
 gamertag = ""
 server = "http://127.0.0.1:30741"
 ```
@@ -119,15 +121,22 @@ The endpoints under `/v1/matches/` take a 64-byte ASCII account session token fo
 
 `search` uses the game's nine search parameters and returns up to 30 records. Each record contains the match ID, listing and a 34-byte UTF-16LE host name. See `server/blackarrow/accounts.py` for the field widths. Optional filter mappings are provisional. A listed lobby means the host has an active directory lease. The compatibility layer does not measure peer latency. The directory returns no peer IP addresses.
 
-## Gameplay relay
+## Direct gameplay and relay fallback
 
-The build does not use UPnP or change router settings. Players and dedicated games initiate outbound connections. For Internet play, the machine serving HTTPS and the UDP relay needs inbound reachability. If it is behind NAT, configure forwarding there. System Link remains LAN-only.
+Restart the updated Python service and update both game installations. In **F10 > Xbox Live**, apply the shared settings before joining or hosting. Restart an unattended host to pick up settings changes.
+
+- **Direct UDP connections** defaults on. The host and each joining player share their observed IPv4 endpoints. Turn it off to use only the relay and avoid sharing your IP with other players. A relay-only host keeps the entire room on the relay. A relay-only player can join alongside direct players.
+- **UPnP when hosting** defaults off. If enabled with direct UDP, a player host or dedicated host can ask the local router to map bound UDP ports 1000 and 1010 through Windows UPnP. Loopback instances skip this. Existing mappings detected by Windows are left alone. Cleanup on leaving or normal shutdown is best effort. After a crash or forced exit, check the router for leftover RS3 mappings. Disable UPnP if you prefer to manage forwarding yourself.
+
+The backend still needs inbound HTTPS and UDP. Sign-in, listings, participation, statistics and periodic endpoint registrations use the service. Gameplay begins on the relay. After traffic flows both ways on port 1000, the service sends signed introductions for each registered port. Both sides send authenticated probes from their game sockets for UDP hole punching. Each direction switches after a valid acknowledgement. Missing acknowledgements for 1.8 seconds return that path to the relay. Probes continue and a direct path can recover automatically. If the service stops refreshing an introduction, the direct path expires after 14 seconds. System Link stays LAN-only.
+
+Check both game logs for `Live UDP: direct` on port 1000. A temporary fallback while loading or closing the auxiliary port 1010 can be normal. `continuing on relay` indicates probes have yet to succeed. A backend summary with zero packets counts only forwarded gameplay, excluding registration and introduction traffic.
 
 Local testing uses TCP and UDP on 127.0.0.1 port 30741. Start the updated service before either game. The default configuration only serves clients on this computer. For the two-window development build, start the account service and both Black Arrow launchers, then configure a different account in each F10 menu. The numbered launchers bind each game to a distinct loopback address. For a remote relay, run the regular game executable without an instance argument on each PC. The second local client has a separate settings file under `SecondClient/BlackArrow`.
 
 For a remote test, the clients need a trusted HTTPS account server with an IPv4 address. The relay must be reachable over UDP on the same IPv4 address and external port as the HTTPS endpoint. For example, with an HTTPS reverse proxy on 443 forwarding to the loopback HTTP service on 30741, forward UDP 443 to a UDP listener on 30741 on that same server. Set `--udp-bind` to the relay interface IPv4 address and optionally `--udp-port` to change the internal UDP port. An HTTP-only proxy does not forward game traffic. Keep this experimental service on a trusted test network. Cross-network operation has not been verified.
 
-After publication or the first join packet, `POST /v1/matches/route` takes the session token and eight-byte listing ID. It returns a one-byte slot and a fresh 32-byte relay key. Only the host can use slot 1. Clients register outbound UDP mappings for game ports 1000 and 1010. The relay accepts authenticated traffic between the host and members of the same match. It checks direction and sequence numbers and signs each forwarded datagram with the recipient's key. Game payloads are **not encrypted**. Restarting the service clears live routes. Supervised dedicated hosts republish automatically. Other hosts must rehost manually.
+After publication or the first join packet, `POST /v1/matches/route` takes the session token and eight-byte listing ID. Direct-capable clients append the two bytes `D1` and retry the original request on HTTP 400. All grants return a one-byte slot and a fresh 32-byte relay key. Direct grants append 32 bytes containing a host seed or the joining player's individual pair key. The host derives each pair key from the seed, slot and admission nonce. Only the nonce and endpoint information travel in UDP introductions. Only the host can use slot 1. Clients register outbound UDP mappings for game ports 1000 and 1010. The relay accepts authenticated traffic between the host and members of the same match. It checks direction and sequence numbers and signs each forwarded datagram with the recipient's key. Game payloads are **not encrypted**. Restarting the service clears live routes. Supervised dedicated hosts republish automatically. Other hosts must rehost manually.
 
 ## Verification
 

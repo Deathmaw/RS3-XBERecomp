@@ -180,6 +180,8 @@ void Load() {
     s.flicker_log = t["flicker_log"].value_or(s.flicker_log);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
     auto account = t["xbox_live"];
+    s.live_direct = account["direct"].value_or(true);
+    s.live_upnp = account["upnp"].value_or(false);
     s.live_offline = account["appear_offline"].value_or(false);
     s.live_account.guest = account["guest"].value_or(false);
     s.live_account.enabled = account["enabled"].value_or(false);
@@ -268,6 +270,8 @@ toml::table Table() {
     }
     if (s.developer_mode) t.insert("developer_mode", true);
     t.insert("xbox_live", toml::table{{"enabled", s.live_account.enabled},
+                                     {"direct", s.live_direct},
+                                     {"upnp", s.live_upnp},
                                      {"appear_offline", s.live_offline},
                                      {"guest", s.live_account.guest},
                                      {"server", s.live_account.server},

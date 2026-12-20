@@ -1,10 +1,11 @@
+import hmac
 import socket
 import tempfile
 import unittest
 from pathlib import Path
 
 import accounts
-from relay import HEADER, TAG, Relay, sign
+from relay import HEADER, OFFER, TAG, Relay, sign
 
 
 class RelayTests(unittest.TestCase):
@@ -45,6 +46,78 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(sign(grant[1], b"S", packet), raw[-TAG:])
         self.assertEqual(packet[HEADER.size:], expected)
         return HEADER.unpack_from(packet)[-1]
+
+    def direct(self, owner):
+        status, data = self.relay.grant(owner + self.sid + b"D1")
+        self.assertEqual((status, len(data)), (200, 65))
+        return (data[0], data[1:33]), data[33:]
+
+    def offer(self, sock, grant):
+        data = sock.recv(512)
+        packet = data[:-TAG]
+        self.assertEqual(sign(grant[1], b"S", packet), data[-TAG:])
+        self.assertEqual(HEADER.unpack_from(packet)[:4], (self.sid, 0, grant[0], 1000))
+        return OFFER.unpack_from(packet, HEADER.size)
+
+    def test_direct(self):
+        host, player = self.peer(), self.peer()
+        h, seed = self.direct(self.host)
+        c, key = self.direct(self.player)
+        self.send(host, h, 0, 1)
+        self.send(player, c, 1, 1, b"join")
+        self.receive(host, h, b"join")
+        self.assertFalse(self.relay.participants)
+        self.send(host, h, 2, 2, b"welcome")
+        self.receive(player, c, b"welcome")
+        slot, nonce, ip, port = self.offer(host, h)
+        self.assertEqual((slot, ip, port), (2, socket.inet_aton("127.0.0.1"), player.getsockname()[1]))
+        self.assertEqual(self.offer(player, c), (1, nonce, ip, host.getsockname()[1]))
+        self.assertEqual(key, hmac.digest(seed, b"P" + bytes([slot]) + nonce, "sha256"))
+        self.assertEqual(len(self.relay.participants), 2)
+        # The fallback still works after an introduction.
+        self.send(player, c, 1, 2, b"fallback")
+        self.receive(host, h, b"fallback")
+        self.send(player, c, 0, 3, b"leave")
+        self.assertEqual(self.offer(host, h), (2, bytes(16), bytes(4), 0))
+        replacement, fresh = self.direct(self.other)
+        self.assertEqual(replacement[0], 2)
+        self.assertNotEqual(key, fresh)
+
+    def test_mapped_host(self):
+        host, player = self.peer(), self.peer()
+        h, _ = self.direct(self.host)
+        c, _ = self.direct(self.player)
+        self.send(host, h, 0, 1, b"map")
+        self.send(player, c, 1, 1, b"join")
+        self.receive(host, h, b"join")
+        self.send(host, h, 2, 2, b"welcome")
+        self.receive(player, c, b"welcome")
+        self.assertEqual(self.offer(host, h)[0], 2)
+        source, _, _, observed = self.offer(player, c)
+        self.assertEqual((source, observed), (0x81, host.getsockname()[1]))
+
+    def test_mixed_players(self):
+        info = accounts.LISTING.pack(1, 2, 0, 0, *([0] * 18), b"")
+        self.sid = self.db.request("matches/create", self.host + info)[1]
+        host, player, legacy = self.peer(), self.peer(), self.peer()
+        h, _ = self.direct(self.host)
+        c, _ = self.direct(self.player)
+        old = self.grant(self.other)
+        self.send(host, h, 0, 1)
+        for seq, (sock, grant) in enumerate(((legacy, old), (player, c)), start=2):
+            self.send(sock, grant, 1, 1, b"join")
+            self.receive(host, h, b"join")
+            self.send(host, h, grant[0], seq, b"welcome")
+            self.receive(sock, grant, b"welcome")
+        self.assertEqual(self.offer(host, h)[0], 2)
+        self.assertEqual(self.offer(player, c)[0], 1)
+        self.send(host, h, 3, 4, b"still relayed")
+        self.receive(legacy, old, b"still relayed")
+
+    def test_relay_only_host(self):
+        self.grant(self.host)
+        status, data = self.relay.grant(self.player + self.sid + b"D1")
+        self.assertEqual((status, len(data)), (200, 33))
 
     def test_guest_host_and_join(self):
         request = self.db.request

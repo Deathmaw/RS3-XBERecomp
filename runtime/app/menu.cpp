@@ -614,6 +614,8 @@ void DrawController() {
 char g_password[128 * 4 + 1]{};
 void ResetTab() {
     if (g_tab == 3) {
+        g_draft.live_direct = true;
+        g_draft.live_upnp = false;
         g_draft.live_offline = false;
         g_draft.live_account = Defaults().live_account;
         SecureZeroMemory(g_password, sizeof g_password);
@@ -801,6 +803,10 @@ CommunityPanel g_panel;
 void DrawLive() {
     auto state = live::Current();
     if (g_panel.Draw(state)) return;
+    Toggle("Direct UDP connections", g_draft.live_direct, "Share your IP with the host or joining players. Relay fallback is automatic. Applies next match.");
+    ImGui::BeginDisabled(!g_draft.live_direct);
+    Toggle("UPnP when hosting", g_draft.live_upnp, "Ask your router to forward UDP 1000 and 1010 while hosting a Live game.");
+    ImGui::EndDisabled();
     Toggle("Appear offline", g_draft.live_offline, "Apply to hide your presence from friends. Public games stay listed.");
     if (state.profile_offline) ImGui::TextWrapped("Appear Offline is enabled in the game profile.");
     auto& c = g_draft.live_account;
@@ -837,6 +843,8 @@ void DrawLive() {
         c.enabled = true;
         if (live::Valid(c)) {
             Get().live_account = c;
+            Get().live_direct = g_draft.live_direct;
+            Get().live_upnp = g_draft.live_upnp;
             Get().live_offline = g_draft.live_offline;
             live::SetOffline(Get().live_offline);
             Save();

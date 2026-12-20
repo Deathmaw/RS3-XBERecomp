@@ -27,6 +27,7 @@
 
 #include "app/app.h"
 #include "xdk/hle.h"
+#include "xdk/live_upnp.h"
 
 using kernel::HostPtr;
 using kernel::R32;
@@ -140,11 +141,31 @@ struct Header {
     uint16_t port;
     uint64_t seq;
 };
+struct Offer {
+    uint8_t slot;
+    std::array<uint8_t, 16> nonce;
+    uint32_t ip;
+    uint16_t port;
+};
 #pragma pack(pop)
+static_assert(sizeof(Offer) == 23);
 static_assert(sizeof(Header) == 20);
 constexpr unsigned maxSlot = 17; // dedicated server plus up to 16 players
 
+struct Path {
+    sockaddr_in addr{};
+    std::array<uint8_t, 32> key{};
+    std::array<uint8_t, 16> nonce{};
+    uint64_t offerSeq = 0, received = 0, next = 0, until = 0, expires = 0;
+    uint64_t sent = 0, sentAt = 0, control = 0;
+    unsigned attempts = 0;
+    bool mapped = false;
+};
+
 struct Route {
+    bool direct = false, upnp = false;
+    std::array<uint8_t, 32> secret{};
+    Path paths[maxSlot + 1][2]{};
     uint64_t id = 0, seq = 0, nextBeat = 0;
     uint8_t index = 0, slot = 0;
     sockaddr_in server{};
@@ -163,18 +184,24 @@ uint32_t Address(unsigned index, unsigned slot) {
 }
 
 void Reset() {
+    live_upnp::Stop();
     SecureZeroMemory(route.key.data(), route.key.size());
+    SecureZeroMemory(route.secret.data(), route.secret.size());
+    SecureZeroMemory(route.paths, sizeof route.paths);
     route = {};
 }
 void Begin(uint64_t id, unsigned index) {
     Reset();
     route.id = id;
     route.index = uint8_t(index);
-    route.grant = live::MatchRequest(L"route", std::string(reinterpret_cast<char*>(&id), 8));
+    route.direct = app::Get().live_direct;
+    route.upnp = !index && !g_instance && app::Get().live_upnp;
+    route.grant = live::MatchRequest(L"route", std::string(reinterpret_cast<char*>(&id), 8) +
+                                              (route.direct ? "D1" : ""));
 }
 
 // The direction byte is included in the MAC but is not transmitted.
-bool Mac(uint8_t direction, const uint8_t* data, size_t size, uint8_t* out) {
+bool Mac(uint8_t direction, const uint8_t* data, size_t size, uint8_t* out, uint8_t* key = route.key.data()) {
     static BCRYPT_ALG_HANDLE alg = [] {
         BCRYPT_ALG_HANDLE h{};
         BCryptOpenAlgorithmProvider(&h, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG);
@@ -184,7 +211,86 @@ bool Mac(uint8_t direction, const uint8_t* data, size_t size, uint8_t* out) {
     uint8_t input[1 + sizeof(Header) + maxPayload];
     input[0] = direction;
     std::memcpy(input + 1, data, size);
-    return BCryptHash(alg, route.key.data(), 32, input, ULONG(size + 1), out, 32) >= 0;
+    return BCryptHash(alg, key, 32, input, ULONG(size + 1), out, 32) >= 0;
+}
+
+// The service signs introductions with each recipient's relay key. A
+// separate per-admission key authenticates direct traffic on both ports.
+constexpr uint8_t probe = 0x40, ack = 0x80;
+
+int Direct(SOCKET socket, Path& path, Header h, const uint8_t* data, size_t length) {
+    uint8_t packet[sizeof(Header) + maxPayload + 32];
+    std::memcpy(packet, &h, sizeof h);
+    if (length) std::memcpy(packet + sizeof h, data, length);
+    auto size = sizeof h + length;
+    if (!Mac('D', packet, size, packet + size, path.key.data())) return SOCKET_ERROR;
+    return ::sendto(socket, reinterpret_cast<const char*>(packet), int(size + tagBytes), 0,
+                    reinterpret_cast<const sockaddr*>(&path.addr), sizeof(path.addr));
+}
+
+void Fallback(Path& path, unsigned slot, unsigned port) {
+    if (path.until) LOGR("Live UDP: relay fallback slot %u port %u", slot, port);
+    path.until = 0;
+}
+
+void Maintain(SOCKET socket, uint16_t port, uint64_t now) {
+    for (uint8_t slot = 1; slot <= maxSlot; ++slot) {
+        auto& path = route.paths[slot][port == 1010];
+        if (!path.expires) continue;
+        if (path.until && (now >= path.until || now >= path.expires)) Fallback(path, slot, port);
+        if (now >= path.expires || now < path.next) continue;
+        path.next = now + (path.until ? 500 : path.attempts < 8 ? 250 : 3000);
+        if (++path.attempts == 8 && !path.until)
+            LOGR("Live UDP: continuing on relay slot %u port %u", unsigned(slot), unsigned(port));
+        path.sent = ++route.seq;
+        path.sentAt = now;
+        Header request{route.id, uint8_t(route.slot | probe), slot, port, path.sent};
+        Direct(socket, path, request, nullptr, 0);
+        if (!path.until && path.mapped && path.addr.sin_port != htons(port)) {
+            auto observed = path.addr.sin_port;
+            path.addr.sin_port = htons(port);
+            Direct(socket, path, request, nullptr, 0);
+            path.addr.sin_port = observed;
+        }
+    }
+}
+
+bool Verify(uint8_t direction, uint8_t* key, const uint8_t* data, size_t size) {
+    uint8_t mac[32];
+    if (!Mac(direction, data, size, mac, key)) return false;
+    unsigned diff = 0;
+    for (size_t i = 0; i < tagBytes; ++i) diff |= mac[i] ^ data[size + i];
+    return !diff;
+}
+
+void Introduce(const Header& h, const uint8_t* data, size_t length) {
+    if (!route.direct || length != sizeof(Offer)) return;
+    Offer offer;
+    std::memcpy(&offer, data, sizeof offer);
+    uint8_t slot = offer.slot & 0x7f;
+    if (!slot || slot > maxSlot || slot == route.slot || (slot != 1 && route.slot != 1)) return;
+    auto& path = route.paths[slot][h.port == 1010];
+    if (h.seq <= path.offerSeq) return;
+    if (!offer.port || path.nonce != offer.nonce) {
+        path = {};
+        path.nonce = offer.nonce;
+    }
+    path.offerSeq = h.seq;
+    path.mapped = slot == 1 && (offer.slot & 0x80);
+    if (!offer.port || !offer.ip || (ntohl(offer.ip) >> 24) >= 224 ||
+        (Private(offer.ip) && !Private(route.server.sin_addr.s_addr))) return;
+    if (route.slot == 1) {
+        if (!Mac('P', data, 17, path.key.data(), route.secret.data())) return;
+    } else {
+        path.key = route.secret;
+    }
+    auto now = GetTickCount64();
+    if (now >= path.until || path.addr.sin_addr.s_addr != offer.ip) {
+        path.addr.sin_family = AF_INET;
+        path.addr.sin_addr.s_addr = offer.ip;
+        path.addr.sin_port = htons(offer.port);
+    }
+    path.expires = now + 14000;
 }
 
 int Forward(SOCKET socket, uint16_t port, uint8_t target, const uint8_t* data, int length) {
@@ -193,6 +299,14 @@ int Forward(SOCKET socket, uint16_t port, uint8_t target, const uint8_t* data, i
         return SOCKET_ERROR;
     }
     Header header{route.id, route.slot, target, port, ++route.seq};
+    if (target && target <= maxSlot) {
+        auto& path = route.paths[target][port == 1010];
+        auto now = GetTickCount64();
+        if (now < path.until && now < path.expires) {
+            if (Direct(socket, path, header, data, length) >= 0) return length;
+            Fallback(path, target, port);
+        }
+    }
     uint8_t packet[sizeof(Header) + maxPayload + 32];
     std::memcpy(packet, &header, sizeof header);
     if (length) std::memcpy(packet + sizeof header, data, length);
@@ -211,7 +325,14 @@ void Tick() {
     if (route.grant.valid()) {
         if (route.grant.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         auto result = route.grant.get();
-        if (result.status != 200 || result.data.size() != 33 || !result.address ||
+        if (route.direct && result.status == 400) {
+            // Older relays accept only the original eight-byte request.
+            route.direct = false;
+            route.grant = live::MatchRequest(L"route", std::string(reinterpret_cast<char*>(&route.id), 8));
+            return;
+        }
+        route.direct = route.direct && result.data.size() == 65;
+        if (result.status != 200 || (!route.direct && result.data.size() != 33) || !result.address ||
             result.data[0] < 1 || unsigned(result.data[0]) > maxSlot || (result.data[0] == 1) != (route.index == 0)) {
             LOGR("Live relay: route unavailable (HTTP %u)", result.status);
             // Do not open another HTTP request on every game packet.
@@ -224,15 +345,30 @@ void Tick() {
         route.server.sin_port = htons(result.port);
         route.slot = uint8_t(result.data[0]);
         std::memcpy(route.key.data(), result.data.data() + 1, 32);
+        if (route.direct) std::memcpy(route.secret.data(), result.data.data() + 33, 32);
         SecureZeroMemory(result.data.data(), result.data.size());
+        if (route.direct && route.upnp && Private(g_local) && (g_local & 255) != 127) {
+            unsigned ports = 0;
+            for (auto& [handle, socket] : g_sockets) {
+                if (socket.udp && socket.port == htons(1000)) ports |= 1;
+                if (socket.udp && socket.port == htons(1010)) ports |= 2;
+            }
+            if (ports) live_upnp::Start(Ip(g_local), ports);
+        }
         LOGR("Live relay: registered slot %u", unsigned(route.slot));
     }
-    if (!route.slot || GetTickCount64() < route.nextBeat) return;
-    route.nextBeat = GetTickCount64() + 4000;
+    if (!route.slot) return;
+    auto now = GetTickCount64();
+    bool beat = now >= route.nextBeat;
+    if (beat) route.nextBeat = now + 4000;
     for (auto& [handle, socket] : g_sockets) {
         auto port = ntohs(socket.port);
         if (!socket.udp || (port != 1000 && port != 1010)) continue;
-        Forward(socket.s, port, 0, nullptr, 0);
+        if (route.direct) Maintain(socket.s, port, now);
+        if (!beat) continue;
+        constexpr uint8_t mapped[] = {'m','a','p'};
+        bool upnp = route.upnp && (live_upnp::worker.mapped & (port == 1000 ? 1 : 2));
+        Forward(socket.s, port, 0, mapped, upnp ? sizeof mapped : 0);
         if (port == 1000 && !route.first.empty()) {
             Forward(socket.s, port, 1, route.first.data(), int(route.first.size()));
             route.first.clear();
@@ -259,21 +395,54 @@ int SendTo(SOCKET socket, const uint8_t* data, int len, const sockaddr_in& dest)
     return SOCKET_ERROR;
 }
 
-int Decode(uint8_t* data, int length, sockaddr_in& src, uint16_t port) {
-    if (!route.slot || src.sin_addr.s_addr != route.server.sin_addr.s_addr ||
-        src.sin_port != route.server.sin_port || length < int(sizeof(Header) + tagBytes)) return -1;
+int Decode(SOCKET socket, uint8_t* data, int length, sockaddr_in& src, uint16_t port) {
+    if (!route.slot || length < int(sizeof(Header) + tagBytes) ||
+        length > int(sizeof(Header) + tagBytes + maxPayload)) return -1;
     Header h;
     std::memcpy(&h, data, sizeof h);
-    if (h.id != route.id || h.dst != route.slot || h.src < 1 || h.src > maxSlot ||
-        h.port != port || (port != 1000 && port != 1010)) return -1;
+    if (h.id != route.id || h.dst != route.slot || h.port != port ||
+        (port != 1000 && port != 1010)) return -1;
     auto size = length - tagBytes;
-    uint8_t mac[32];
-    if (!Mac('S', data, size, mac)) return -1;
-    unsigned diff = 0;
-    for (size_t i = 0; i < tagBytes; ++i) diff |= mac[i] ^ data[size + i];
-    auto& last = route.received[h.src][port == 1010];
-    if (diff || h.seq <= last) return -1;
-    last = h.seq;
+    bool server = src.sin_addr.s_addr == route.server.sin_addr.s_addr && src.sin_port == route.server.sin_port;
+    if (server && !h.src) {
+        if (Verify('S', route.key.data(), data, size))
+            Introduce(h, data + sizeof h, size - sizeof h);
+        return -1;
+    }
+    uint8_t kind = h.src & (probe | ack);
+    h.src &= 0x3f;
+    if (!h.src || h.src > maxSlot || h.src == route.slot || (route.slot != 1 && h.src != 1)) return -1;
+    if (server) {
+        auto& last = route.received[h.src][port == 1010];
+        if (kind || h.seq <= last || !Verify('S', route.key.data(), data, size)) return -1;
+        last = h.seq;
+    } else {
+        auto& path = route.paths[h.src][port == 1010];
+        auto now = GetTickCount64();
+        auto& last = kind ? path.control : path.received;
+        if (now >= path.expires || src.sin_addr.s_addr != path.addr.sin_addr.s_addr ||
+            h.seq <= last || !Verify('D', path.key.data(), data, size)) return -1;
+        last = h.seq;
+        if (kind == probe && size == sizeof h) {
+            // A NAT can choose a different port for this destination.
+            path.addr.sin_port = src.sin_port;
+            Direct(socket, path, {route.id, uint8_t(route.slot | ack), h.src, port, ++route.seq},
+                   reinterpret_cast<const uint8_t*>(&h.seq), sizeof h.seq);
+            return -1;
+        }
+        if (kind == ack && size == sizeof h + 8 && path.sent && now - path.sentAt < 1500 &&
+            !std::memcmp(data + sizeof h, &path.sent, 8)) {
+            path.addr.sin_port = src.sin_port;
+            if (!path.until) LOGR("Live UDP: direct slot %u port %u", unsigned(h.src), unsigned(port));
+            // A successful slow retry must resume the fast keepalive cadence
+            // before the direct deadline, even after a long map load.
+            path.next = now + 500;
+            path.until = now + 1800;
+            path.sent = 0;
+            return -1;
+        }
+        if (kind || path.addr.sin_port != src.sin_port) return -1;
+    }
     src.sin_addr.s_addr = Address(route.index, h.src);
     src.sin_port = htons(port);
     std::memmove(data, data + sizeof h, size - sizeof h);
@@ -421,7 +590,7 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
     if (n >= 0 && relay::route.id && g_sockets.contains(sock)) {
         auto port = ntohs(g_sockets.at(sock).port);
         if (port == 1000 || port == 1010) {
-            n = relay::Decode(buf.data(), n, src, port);
+            n = relay::Decode(s, buf.data(), n, src, port);
             if (n < 0) {
                 err = WSAEWOULDBLOCK;
                 return -1;
@@ -660,7 +829,10 @@ void ReportTraffic(double seconds, double fps) {
     }
 }
 
+void StopMappings() { live_upnp::Stop(true); }
+
 void CloseSockets() {
+    StopMappings();
     std::lock_guard<std::mutex> lock(g_lock);
     for (auto& [id, socket] : g_sockets) ::closesocket(socket.s);
     g_sockets.clear();

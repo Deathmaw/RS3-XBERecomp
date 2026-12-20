@@ -27,6 +27,7 @@ void Start();  // core/profiler.cpp
 }
 
 namespace xnet {
+void StopMappings();
 void CloseSockets();  // xdk/xnet.cpp
 }
 
@@ -209,6 +210,7 @@ void Relaunch(const char* exe) {
 
 void Shutdown(int code) {
     LOGR("Exit (%d)", code);
+    xnet::StopMappings();
     gpu::SaveCachesAtExit();
     logx::Flush();
     std::_Exit(code);

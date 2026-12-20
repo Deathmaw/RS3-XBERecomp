@@ -12,6 +12,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 
 HEADER = struct.Struct("<8sBBHQ")  # match, source, destination, game port, sequence
+OFFER = struct.Struct("<B16s4sH")  # opposite slot, admission nonce, observed IPv4, UDP port
 TAG = 16
 MAX_PAYLOAD = 4096
 
@@ -26,6 +27,9 @@ class Peer:
     mode: int
     key: bytes = field(default_factory=lambda: secrets.token_bytes(32))
     endpoints: dict = field(default_factory=dict)
+    direct: bytes = b""  # host seed or client nonce
+    mapped: set = field(default_factory=set)
+    offered: dict = field(default_factory=dict)
     outgoing: int = 0
     sent_game: bool = False
     received_game: bool = False
@@ -50,6 +54,9 @@ class Relay:
 
     def grant(self, data):
         token, sid = data[:64], data[64:]
+        direct = len(sid) == 10 and sid[8:] == b"D1"
+        if direct:
+            sid = sid[:8]
         if len(sid) != 8:
             return 400, b""
         owner = hashlib.sha256(token).digest()
@@ -75,12 +82,56 @@ class Relay:
                     if not free or len(room) - 1 >= used + free - int(not dedicated):
                         return 409, b""
                     slot = next(i for i in range(2, 18) if i not in room)
-            for members in self.rooms.values():
+            for old_id, members in self.rooms.items():
                 for old, existing in list(members.items()):
                     if existing.owner == owner:
-                        del members[old]
+                        self.remove(old_id, members, old)
             room[slot] = peer = Peer(owner, struct.unpack_from("<I", row[1], 20)[0])
-            return 200, bytes([slot]) + peer.key
+            reply = bytes([slot]) + peer.key
+            if direct and slot == 1:
+                peer.direct = secrets.token_bytes(32)
+                reply += peer.direct
+            elif direct and room[1].direct:
+                peer.direct = secrets.token_bytes(16)
+                # Deliver the pair key over the account connection only.
+                reply += hmac.digest(room[1].direct, b"P" + bytes([slot]) + peer.direct, "sha256")
+            return 200, reply
+
+    def offer(self, sid, room, dst, src, port, nonce, endpoint):
+        target = room[dst]
+        target.outgoing += 1
+        packet = HEADER.pack(sid, 0, dst, port, target.outgoing)
+        packet += OFFER.pack(src, nonce, socket.inet_aton(endpoint[0]), endpoint[1])
+        try:
+            self.sock.sendto(packet + sign(target.key, b"S", packet), target.endpoints[port][1])
+        except OSError:
+            pass  # retry on the next registration
+
+    def introduce(self, sid, room, slot, port):
+        host, client = room.get(1), room[slot]
+        if not (host and host.direct and client.direct and client.counted
+                and port in host.endpoints and port in client.endpoints):
+            return
+        now = time.monotonic()
+        if now - client.offered.get(port, -10) < 1:
+            return
+        client.offered[port] = now
+        self.offer(sid, room, 1, slot, port, client.direct, client.endpoints[port][1])
+        # Bit 7 enables a second probe to the fixed game port on the
+        # observed host IP when the router confirmed a UPnP mapping.
+        source = 0x81 if port in host.mapped else 1
+        self.offer(sid, room, slot, source, port, client.direct, host.endpoints[port][1])
+
+    def remove(self, sid, room, slot):
+        departing = room.pop(slot)
+        if not departing.direct:
+            return
+        for dst, other in room.items():
+            if other.direct and 1 in (slot, dst):
+                for port in other.endpoints:
+                    self.offer(sid, room, dst, slot, port, bytes(16), ("0.0.0.0", 0))
+                if slot == 1:
+                    other.direct = b""
 
     def expire(self):
         with closing(sqlite3.connect(self.path)) as db, self.lock:
@@ -94,7 +145,7 @@ class Relay:
                     if (time.monotonic() - peer.last_seen > 30 or
                             not db.execute("SELECT 1 FROM sessions WHERE digest=? AND expires>?",
                                            (peer.owner, now)).fetchone()):
-                        del room[i]
+                        self.remove(sid, room, i)
                         log.info("Relay timeout   room=%s slot=%d", sid.hex()[:8], i)
             pending, self.participants = self.participants, []
             if time.monotonic() >= self.report_at:
@@ -133,8 +184,15 @@ class Relay:
             peer.last_seen = time.monotonic()
             if not dst and packet[HEADER.size:] == b"leave":
                 log.info("Relay leave   room=%s slot=%d", sid.hex()[:8], src)
-                del room[src]
+                self.remove(sid, room, src)
                 return
+            if not dst and src == 1 and peer.direct:
+                if packet[HEADER.size:] == b"map":
+                    peer.mapped.add(port)
+                else:
+                    peer.mapped.discard(port)
+            if not dst and src != 1:
+                self.introduce(sid, room, src, port)
             target = room.get(dst)
             if target and port in target.endpoints:
                 # A returning player starts at sequence one with a fresh key.
@@ -151,11 +209,15 @@ class Relay:
                     else:
                         client.sent_game = True
                     if client.sent_game and client.received_game:
+                        first = not client.counted
                         for slot, member in ((src, peer), (dst, target)):
                             if not member.counted:
                                 member.counted = True
                                 self.participants.append((sid, int(slot == 1), member.mode, int(time.time()), member.owner))
                                 log.info("Gameplay traffic   room=%s slot=%d", sid.hex()[:8], slot)
+                        if first:
+                            for channel in client.endpoints:
+                                self.introduce(sid, room, max(src, dst), channel)
 
     def run(self):
         cleanup = time.monotonic()

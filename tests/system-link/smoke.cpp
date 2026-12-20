@@ -1,7 +1,7 @@
 #include <cassert>
 #include "xdk/xnet.cpp"
 
-// This test is LAN only. Any attempt to contact the account service is a bug.
+// All tests run on loopback. Any attempt to contact the account service is a bug.
 std::future<live::MatchReply> live::MatchRequest(std::wstring, std::string) {
     std::abort();
 }
@@ -11,7 +11,80 @@ app::Settings& app::Get() { static Settings settings; return settings; }
 std::recursive_mutex& app::UiLock() { static std::recursive_mutex lock; return lock; }
 const app::GameInfo app::kGame = {.title_id = 0x55530037, .network_link = app::SystemLinkRequested()};
 
+// Exercise the actual Winsock transport against a silent loopback peer.
+// Keep the receive pump out of this deterministic clock test.
+void TestDirect() {
+    using namespace relay;
+    WSADATA wsa{};
+    assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    auto bindLocal = [](sockaddr_in& addr) {
+        auto s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        assert(::bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0);
+        int len = sizeof addr;
+        assert(!::getsockname(s, reinterpret_cast<sockaddr*>(&addr), &len));
+        return s;
+    };
+    sockaddr_in local{}, peer{};
+    auto game = bindLocal(local), remote = bindLocal(peer), server = bindLocal(route.server);
+    route.id = 123;
+    route.slot = 1;
+    route.direct = true;
+    route.key.fill(0x33);
+    route.secret.fill(0xaa);
+    Offer offer{2, {1}, peer.sin_addr.s_addr, ntohs(peer.sin_port)};
+    Introduce({123, 0, 1, 1000, 1}, reinterpret_cast<uint8_t*>(&offer), sizeof offer);
+    auto& path = route.paths[2][0];
+    uint8_t buf[256]{};
+    auto read = [&](SOCKET s) {
+        assert(Wait(s, false, 1000));
+        return ::recv(s, reinterpret_cast<char*>(buf), sizeof buf, 0);
+    };
+    auto send = [&] { assert(Forward(game, 1000, 2, buf, 1) == 1); };
+    send();
+    assert(read(server) == 37);
+    path.attempts = 9;
+    Maintain(game, 1000, GetTickCount64());
+    assert(read(remote) == 36);
+    Header reply{123, uint8_t(2 | ack), 1, 1000, 1};
+    std::memcpy(buf, &reply, 20);
+    std::memcpy(buf + 20, &path.sent, 8);
+    assert(Mac('D', buf, 28, buf + 28, path.key.data()));
+    buf[30] ^= 1;
+    assert(Decode(game, buf, 44, peer, 1000) < 0 && !path.until);
+    buf[30] ^= 1;
+    assert(Decode(game, buf, 44, peer, 1000) < 0 && path.until && path.next < path.until);
+    send();
+    assert(read(remote) == 37);
+    Maintain(game, 1000, path.until + 1);
+    assert(!path.until);
+    send();
+    assert(read(server) == 37);
+    // Ignore a stale introduction after revocation, then accept a new
+    // admission on the same slot. A lease must expire even with fresh ACKs.
+    Offer revoked{2};
+    Introduce({123, 0, 1, 1000, 2}, reinterpret_cast<uint8_t*>(&revoked), sizeof revoked);
+    Introduce({123, 0, 1, 1000, 1}, reinterpret_cast<uint8_t*>(&offer), sizeof offer);
+    assert(!path.expires);
+    offer.nonce[0] = 2;
+    Introduce({123, 0, 1, 1000, 3}, reinterpret_cast<uint8_t*>(&offer), sizeof offer);
+    assert(path.expires);
+    path.until = path.expires + 500;
+    Maintain(game, 1000, path.expires);
+    assert(!path.until);
+    send();
+    assert(read(server) == 37);
+    Reset();
+    ::closesocket(server);
+    ::closesocket(remote);
+    ::closesocket(game);
+    WSACleanup();
+    std::puts("PASS: Live relay, authenticated direct UDP and timeout fallback");
+}
+
 int main() {
+    TestDirect();
     app::Get().join_ip = "203.0.113.1";
     assert(JoinAddress() == 0);
     sockaddr_in outside{};
