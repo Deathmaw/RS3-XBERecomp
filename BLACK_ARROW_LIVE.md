@@ -36,16 +36,27 @@ Black Arrow enumerates the configured tag locally. The native logon task reports
 
 In Black Arrow, select **Multiplayer > Xbox Live > Options > Xbox Live > Appear Offline** with A. The game stores this in the profile. **F10 > Xbox Live > Account > Appear offline** and **Apply** set a shared override in settings.toml. Either setting hides this session from friends. To show online, clear both and sign in through Black Arrow. Presence stays private until the game reports its preference. It expires after 75 seconds without updates. Another login to the same account may still show online. Public matches, recent players and participation counts remain visible.
 
-Sign in with two different gamertags. **F10 > Xbox Live** opens the shared panels. The corresponding Black Arrow Community entries and Statistics also open these panels above the game. Use the mouse and keyboard for the controls, then Escape or F10 to return. Community actions save immediately, independently of Apply.
+Restart the updated Python service to add the tables to the existing database. Sign in with two different gamertags. In Black Arrow, use **Multiplayer > Xbox Live > Community** and **Statistics** directly. Reopen a list to refresh it.
 
-1. In **Friends**, type the second tag and select **Request**. On the other client, refresh Friends, enter the first tag and select **Accept**. Only accepted friends see presence. Remove / decline also cancels outgoing requests.
-2. In **Inbox**, enter a friend's tag and a message of up to 160 printable ASCII characters. The recipient sees their newest 25 messages with UTC timestamps. Messages are stored as plain text in the server database.
-3. In **Squad**, create a squad with a unique name. The captain enters a friend's tag and selects **Invite friend**. The recipient enters the invited squad name and selects **Join invited squad**. Each account can belong to one squad. Leaving transfers command or deletes the empty squad.
-4. **Players** shows up to 30 recent players. **Stats** shows your totals and the top 50 accounts by shared Live sessions. The relay counts a host and client once per lobby after two-way game traffic. Lobby traffic can qualify before a round starts. Reconnecting to the same listing adds no extra credit.
+- **Friends** shows accepted friends, their presence and incoming or outgoing requests. Accept, decline and remove use the community account. Only accepted friends see presence.
+- **Inbox** shows the newest 25 messages. Select a sender to read the message. The server stores messages as plain text.
+- **Players** uses the current game's recent players. When empty, the list loads up to 30 players from shared Live sessions at sign-in.
+- **My Squad** shows the squad and member list. Each account can belong to one squad.
+- **Statistics** uses the title's own stat views and player breakdowns. The service saves numeric snapshots for co-op and adversarial play including kills and deaths. Lifetime, ISO week and calendar month use UTC. Rankings use submitted rating, then adversarial kills and gamertag. Only accounts with data appear. The service accepts a player's own snapshot during an active listing with shared relay traffic. Repeating a snapshot replaces it. These client-reported figures are provisional. A completed multiplayer round still needs testing for automatic submission and individual wins.
 
-Panels refresh every 15 seconds when idle. Start the updated Python service to add the tables to the existing database. Its console prints local time, HTTP status, authenticated gamertags, account and presence events, community actions, game listings, searches, relay joins and traffic summaries. Repeated unchanged presence updates are quiet. Treat the console and database as private. Request bodies, credentials, relay keys and message text are excluded from activity logs.
+### Recruitment and competition
 
-The original friends and statistics screens are still incomplete. Round results, kills, skill rankings, squad recruitment and competition, voice and downloadable maps remain future work. The disc includes a separate downloader.xbe. This build does not run it or install content.
+These controls use Xbox button names. The original prompts do not show all the new shortcuts. Close each information dialog with A before pressing the next button. Keep the same row selected.
+
+1. As captain, highlight **My Squad** in Community and press **X**. Close the dialog, then press **X** to let anyone join or **Y** to close recruitment.
+2. Open **Recruiting** in Community. Select an open squad with **A**, then close the dialog. **X** joins if you have no squad. Sign out and back in after joining. **Y** sends a challenge if you captain another squad.
+3. Open **Competition** and select the challenge with **A**. Close the dialog. The receiving captain presses **X** to accept or **Y** to decline. The sender can withdraw with **Y**.
+4. Arrange and play the match through Live. The calendar does not launch a game. Open the active event again, close its dialog and press **X** to claim a win or **Y** to concede. Each captain reports independently. Conflicting results stay disputed until a captain corrects the report.
+5. Select the finished event to see the winner and your squad's rank, wins and losses. Only agreed results count. Active squads rank by wins, then fewer losses. This implements head-to-head challenges. Tournament brackets and automatic result verification are unavailable.
+
+**F10 > Xbox Live** remains available for settings, sending text messages, typed friend requests, private squad invitations and leaving a squad. The F10 Stats panel tracks relay participation only. Lobby traffic can qualify for participation before a round starts. Voice and downloads remain unavailable.
+
+The Python service console prints local time, HTTP status, authenticated gamertags, account and presence events, community actions, game listings, searches, relay joins and traffic summaries. Repeated unchanged presence updates are quiet. Treat the console and database as private. Request bodies, credentials, relay keys and message text are excluded from activity logs.
 
 ## Black Arrow match directory
 

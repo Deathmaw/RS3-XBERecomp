@@ -1,0 +1,100 @@
+import sqlite3
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from contextlib import closing
+
+import accounts
+from title_stats import BOARD, FIELD, HEADER, encode
+
+
+class NativeTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.db = accounts.Accounts(Path(folder.name) / "test.db")
+        for name in ("Alpha", "Bravo"):
+            uid, token, _ = self.db.request("register", name.encode() + b"\nTest-only-12345")[1].split()
+            setattr(self, name, (int(uid, 16), token.encode()))
+
+    def call(self, who, action, body=b"", code=200):
+        status, result = self.db.request("community/" + action, who[1] + body)
+        self.assertEqual(status, code, (action, result))
+        return result
+
+    def test_roster_and_inbox(self):
+        a, b = self.Alpha, self.Bravo
+        self.call(a, "request-id", str(b[0]).encode())
+        self.assertEqual(struct.unpack("<Q16sI", self.call(b, "roster"))[2], 0x80000000)
+        self.call(b, "accept-id", str(a[0]).encode())
+        self.call(a, "presence", b"playing")
+        self.assertEqual(struct.unpack("<Q16sI", self.call(b, "roster"))[2], 3)
+        self.call(a, "message", b"Bravo\nReady?")
+        uid, tag, _, _, body = struct.unpack("<Q16sII161s", self.call(b, "mail"))
+        self.assertEqual((uid, tag.rstrip(b"\0"), body.rstrip(b"\0")), (a[0], b"Alpha", b"Ready?"))
+        self.assertEqual(self.call(a, "mail"), b"")
+        self.call(a, "remove-id", str(b[0]).encode())
+        self.assertEqual(self.call(b, "roster"), b"")
+
+    def test_competition(self):
+        a, b = self.Alpha, self.Bravo
+        self.assertEqual(len(self.call(a, "create-team", b"Red Team")), 40)
+        self.call(a, "recruit")
+        self.assertEqual(self.call(b, "recruiters"), "Red Team")
+        self.assertEqual(self.call(b, "directory"), "Red Team")
+        self.call(b, "enlist", b"red team")
+        self.assertEqual(len(self.call(b, "members")), 56)
+        self.call(b, "close-recruiting", code=403)
+        self.call(b, "leave")
+        self.call(a, "close-recruiting")
+        self.call(b, "enlist", b"Red Team", 404)
+        self.call(b, "create", b"Blue Team")
+        code = self.call(a, "challenge", b"Blue Team").encode()
+        self.assertEqual(len(self.call(b, "calendar")), 48)
+        self.assertEqual(self.call(a, "event", code), "pending")
+        self.assertEqual(self.call(b, "event", code), "incoming")
+        self.call(a, "confirm", code, 409)
+        self.call(b, "confirm", code)
+        self.assertEqual(self.call(a, "claim-win", code), "active")
+        self.assertEqual(self.call(b, "claim-win", code), "disputed")
+        self.assertEqual(self.call(b, "concede", code), "final")
+        self.call(a, "concede", code, 409)
+        self.assertIn("final Red Team", self.call(a, "competitions"))
+        self.assertIn("#1   Wins 1   Losses 0", self.call(a, "event", code))
+        self.assertIn("#2   Wins 0   Losses 1", self.call(b, "event", code))
+
+    def test_native_stats(self):
+        a, b = self.Alpha, self.Bravo
+        header = HEADER.pack(a[0], 4, 3)
+        snapshot = header + encode(25, (1, 14)) + encode(26, (1, 3)) + encode(60, (3, 1520))
+        self.call(a, "stat-write", snapshot, 403)
+        self.call(b, "stat-write", snapshot, 403)
+        info = accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b"")
+        sid = self.db.request("matches/create", a[1] + info)[1]
+        with closing(sqlite3.connect(self.db.path)) as db, db:
+            for uid, _ in (a, b):
+                db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, uid, int(uid == a[0]), 8, 1))
+        self.assertEqual(len(self.call(a, "recent")), 24)
+        for _ in range(2):
+            self.call(a, "stat-write", snapshot)
+        self.call(a, "stat-write", snapshot[:-1], 400)
+        self.call(a, "stat-write", snapshot + header, 400)
+        cols = struct.pack("<HHH", 25, 26, 65535)
+        result = self.call(b, "stat-read", header + cols)
+        self.assertEqual(result, snapshot[16:48] + encode(65535, (1, 1)))
+        board = self.call(b, "board", BOARD.pack(a[0], 1, 7, 4, 3) + cols)
+        self.assertEqual(board, struct.pack("<IQ16s", 1, a[0], b"Alpha") + result)
+        self.call(b, "board", BOARD.pack(b[0], 1, 7, 4, 3) + cols, 404)
+        self.assertEqual(self.call(b, "board", BOARD.pack(0, 1, 7, 5, 3) + cols), bytes(4))
+
+        # A higher rating leads even with fewer kills. Rank is assigned by
+        # the service and a client cannot overwrite another player's total.
+        self.call(b, "stat-write", snapshot, 403)
+        second = HEADER.pack(b[0], 4, 3) + encode(25, (1, 7)) + encode(26, (1, 1)) + encode(60, (3, 1600))
+        self.call(b, "stat-write", second)
+        page = self.call(a, "board", BOARD.pack(0, 2, 1, 4, 3) + cols)
+        self.assertEqual(page, struct.pack("<IQ16s", 2, a[0], b"Alpha") + snapshot[16:48] + encode(65535, (1, 2)))
+        with closing(sqlite3.connect(self.db.path)) as db, db:
+            db.execute("UPDATE matches SET expires=0")
+        self.call(a, "stat-write", snapshot, 403)

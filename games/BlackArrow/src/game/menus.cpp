@@ -33,8 +33,6 @@
 #include <vector>
 
 #include "app/app.h"
-#include "app/community.h"
-#include <string_view>
 #include "live.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -414,40 +412,186 @@ bool MenusFile(const char* path, std::vector<uint8_t>& data) {
     return n > 0;
 }
 
+// Reuse the original Recruiters list and Event Calendar. A opens a game
+// dialog. Only a subsequent, separate button press can act on that row.
+namespace mail {
+void Show(X86Context& ctx, uint8_t* base, const std::string& text);
+}
+namespace {
+enum class LeaguePage { None, Squad, Directory, Calendar };
+std::atomic<LeaguePage> leagueFocus{LeaguePage::None};
+std::atomic<int> leagueButton{-1};
+
+struct League {
+    uint64_t generation = 0;
+    uint32_t list = 0;
+    std::future<live::MatchReply> pending;
+    std::vector<std::string> names;
+    std::string target, armed;
+    std::wstring operation;
+    int choice = -1;
+    LeaguePage page = LeaguePage::None;
+    void Request(const wchar_t* action, const std::string& value = {}) {
+        operation = action;
+        pending = live::CommunityRequest(action, value);
+    }
+
+    void Directory(X86Context& ctx, uint8_t* base, const std::string& text) {
+        if (!Readable(list, 0x58) || X86_MEM32(list) != kListVtable) return;
+        static uint32_t label = mem::AllocSystem(64);
+        if (!label || X86_MEM32(list + 0x38) != X86_MEM32(list + 0x3C)) return;
+        auto saved = ctx;
+        size_t pos = 0;
+        while (pos < text.size() && names.size() < 100) {
+            auto end = text.find('\n', pos);
+            auto name = text.substr(pos, end - pos);
+            if (name.empty() || name.size() > 24) break;
+            for (unsigned i = 0; i <= name.size(); ++i) X86_MEM16(label + 2 * i) = uint8_t(name[i]);
+            ctx.edi = label;
+            auto row = kernel::CallGuest(ctx, 0x7D8D0, {list, 0});
+            if (row != names.size()) break;
+            if (X86_MEM32(list + 0x48) != X86_MEM32(list + 0x4C)) {
+                ctx.esi = label;
+                kernel::CallGuest(ctx, 0x376560, {list, row, 0});
+            }
+            names.push_back(name);
+            if (!X86_MEM32(list + kListShown)) X86_MEM32(list + kListShown) = 8;
+            if (end == std::string::npos) break;
+            pos = end + 1;
+        }
+        ctx = saved;
+    }
+
+    void Update(X86Context& ctx, uint8_t* base, uint32_t active) {
+        leagueFocus = LeaguePage::None;
+        int key = leagueButton.exchange(-1);
+        const char* name = active ? Name(base, active, 8) : "";
+        if (!std::strcmp(name, "P_MsgBox")) return;
+        auto focus = active ? X86_MEM32(active + kPageFocus) : 0;
+        LeaguePage current = LeaguePage::None;
+        if (IsButton(base, focus)) {
+            if (!std::strcmp(name, "P_RecruitingClans")) current = LeaguePage::Directory;
+            if (!std::strcmp(name, "P_EventCalendar")) current = LeaguePage::Calendar;
+            if (!std::strcmp(name, "P_Community") && !std::strcmp(Name(base, focus, 4), "B_Myclans"))
+                current = LeaguePage::Squad;
+        }
+        if (current == LeaguePage::None) {
+            if (page != current) *this = {};
+            return;
+        }
+        auto state = live::Current();
+        if (state.phase != live::Phase::SignedIn) return;
+        uint32_t placement = X86_MEM32(focus + kPlacement);
+        if (current != LeaguePage::Squad &&
+            (!Readable(placement, 0x58) || X86_MEM32(placement) != kListVtable)) return;
+        if (generation != state.generation || page != current || placement != list) {
+            *this = {};
+            generation = state.generation;
+            page = current;
+            list = placement;
+            if (current == LeaguePage::Directory) Request(L"directory");
+            key = -1;
+        }
+        leagueFocus = current;
+        if (pending.valid()) {
+            if (pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+            auto result = pending.get();
+            if (result.status == 200 && operation == L"directory") {
+                Directory(ctx, base, result.data);
+                if (!names.empty()) return;
+                result.data = "No squads recruiting.";
+            }
+            if (result.status == 200 && operation == L"challenge")
+                result.data = "Challenge #" + result.data + " sent. Open Competition to view it.";
+            if (result.status == 200 && operation == L"enlist")
+                result.data += " Sign out and back in to refresh membership.";
+            if (result.status == 200 && operation == L"event") {
+                armed = target;
+                if (result.data == "incoming") result.data = "Incoming challenge. Close this dialog. X accepts, Y declines.";
+                else if (result.data == "pending") result.data = "Waiting for opponent. Close this dialog and press Y to withdraw.";
+                else if (result.data == "active" || result.data == "disputed") {
+                    result.data += " match. After playing, close this dialog. X claims a win, Y concedes.";
+                    operation = L"vote";
+                } else armed.clear();
+            }
+            mail::Show(ctx, base, result.data.empty() ? "Service unavailable." : result.data);
+            return;
+        }
+        if (current == LeaguePage::Squad) {
+            if (key == 2) {
+                if (armed != "recruit") {
+                    armed = "recruit";
+                    mail::Show(ctx, base, "Public recruiting lets anyone join. Close this dialog. X opens recruiting, Y closes it.");
+                    return;
+                }
+                Request(L"recruit");
+                armed.clear();
+            } else if (key == 3 && armed == "recruit") {
+                Request(L"close-recruiting");
+                armed.clear();
+            }
+            return;
+        }
+        auto index = X86_MEM32(list + kListSelected);
+        auto first = X86_MEM32(list + kListItems), end = X86_MEM32(list + kListItems + 4);
+        if (end <= first || index >= (end - first) / kListItemSize) return;
+        if (current == LeaguePage::Directory) {
+            if (index >= names.size()) return;
+            target = names[index];
+        } else {
+            auto row = first + index * kListItemSize;
+            if (!Readable(row, kListItemSize)) return;
+            auto event = X86_MEM32(row + 0x20);
+            if (!Readable(event, 16) || !X86_MEM32(event + 8)) return;
+            target = std::to_string(X86_MEM32(event + 8));
+        }
+        if (choice != int(index) || target != armed) armed.clear();
+        choice = int(index);
+        if (key < 0) return;
+        if (key == 0 || armed.empty()) {
+            if (current == LeaguePage::Calendar) Request(L"event", target);
+            else {
+                armed = target;
+                mail::Show(ctx, base, target + "\nClose this dialog. X joins the squad. Y sends a captain's challenge.");
+            }
+            return;
+        }
+        armed.clear();
+        if (current == LeaguePage::Directory) Request(key == 2 ? L"enlist" : L"challenge", target);
+        else if (operation == L"vote") Request(key == 2 ? L"claim-win" : L"concede", target);
+        else Request(key == 2 ? L"confirm" : L"withdraw", target);
+    }
+};
+League league;
+
+void LeaguePad(int port, input::Pad& p) {
+    static bool held[4][4]{}, captured[4][4]{};
+    auto page = leagueFocus.load();
+    for (int i : {0, 2, 3}) {
+        bool& previous = held[port & 3][i];
+        bool down = p.analog[i] > 30;
+        // A dialog can open before the initiating button is released.
+        bool& swallow = captured[port & 3][i];
+        if (!down) swallow = false;
+        if (down && !previous && page != LeaguePage::None &&
+            !(page == LeaguePage::Squad && i == 0) && !app::MenuOpen()) {
+            leagueButton = i;
+            swallow = true;
+        }
+        if (swallow) p.analog[i] = 0;
+        previous = down;
+    }
+}
+}
+
 // The main menu's X (when community sign-in is disabled) quits the game as the overlay's Quit Game does
 // (user, 2026-12-14). movement.cpp's pad hook, every port
 namespace {
 std::atomic<bool> g_main_page{false};
-using app::CommunityPage;
-std::atomic<CommunityPage> g_community{CommunityPage::Account};
-
-CommunityPage LiveSelection(uint8_t* base, uint32_t page) {
-    if (!page || !blackarrow::LiveEnabled()) return CommunityPage::Account;
-    std::string_view menu = Name(base, page, 8);
-    if (menu != "P_Community" && menu != "P_LiveMain") return CommunityPage::Account;
-    uint32_t focus = X86_MEM32(page + kPageFocus);
-    if (!Readable(focus, kState + 1) || !(X86_MEM8(focus + kState) & kEnabled)) return CommunityPage::Account;
-    std::string_view button = Name(base, focus, 4);
-    if (button == "B_Statistics") return CommunityPage::Stats;
-    if (button == "B_Friends") return CommunityPage::Friends;
-    if (button == "B_Inbox") return CommunityPage::Inbox;
-    if (button == "B_Players") return CommunityPage::Players;
-    if (button == "B_Myclans" || button == "B_MyclansCreate") return CommunityPage::Squad;
-    return CommunityPage::Account;
-}
 }
 
 void MainMenuQuitPad(int port, input::Pad& p) {
-    // Keep the game on the current page while the shared Live overlay handles the selection.
-    static bool pressed[4]{};
-    bool down = p.analog[0] > 30;
-    auto selected = g_community.load();
-    if (down && selected != CommunityPage::Account && !app::MenuOpen() &&
-        live::Current().phase == live::Phase::SignedIn) {
-        if (!pressed[port & 3]) app::OpenCommunity(selected);
-        p.analog[0] = 0;
-    }
-    pressed[port & 3] = down;
+    LeaguePad(port, p);
     static bool held[4] = {};
     bool& was = held[port & 3];
     if (blackarrow::LiveEnabled() || !g_main_page || app::MenuOpen()) {
@@ -472,18 +616,18 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     static int last_row = -1;
     if (!menu) {
         input::SetMenuClick(true);
+        leagueFocus = LeaguePage::None;
         g_main_page = false;
-        g_community = CommunityPage::Account;
         SetNameWheel(false);
         last_page = last_over = 0;
         return;
     }
     uint32_t page = ActivePage(base);
+    league.Update(ctx, base, page);
     // split screen's loadout: the keyboard player's own page (P1 or P2 by the keyboard's port), drawn in their half
     if (page && std::strcmp(Name(base, page, 8), "P_SplitMenu") == 0)
         if (uint32_t own = SplitPage(base, std::max(input::KeyboardPort(), 0))) page = own;
     // the pages with the main menu's prompt bar (its X QUIT) that can be reached: Multiplayer too (user, 2026-12-14)
-    g_community = LiveSelection(base, page);
     g_main_page = page && (std::strcmp(Name(base, page, 8), "P_Main") == 0 ||
                            std::strcmp(Name(base, page, 8), "P_Multiplayer") == 0);
     SetNameWheel(page && std::strcmp(Name(base, page, 8), "P_VirtualKeyBoard") == 0);  // name_entry.cpp
@@ -493,6 +637,11 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     }
     std::vector<Item> items = Items(base, page);
     std::vector<Row> rows = ListRows(base, page);
+    if (std::strcmp(Name(base, page, 8), "P_Community") == 0 && live::Current().phase == live::Phase::SignedIn) {
+        for (const auto& it : items)
+            if (std::strcmp(Name(base, it.button, 4), "B_RecruitingClans") == 0)
+                X86_MEM8(it.button + kState) |= kEnabled;
+    }
     // Grey Xbox Live when disabled. With no cable the game also greys System Link (0x1F288E: clears bit
     // 0x02 of the state, tells its owner [[button + 0x28]] + 0x20); Xbox Live is greyed the same way here. A greyed one
     // with the focus hands it to Split Screen through the game's own focus call (0x376E60: edi the page, esi the button)

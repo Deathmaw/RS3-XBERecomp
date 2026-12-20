@@ -191,7 +191,8 @@ class Handler(BaseHTTPRequestHandler):
         self.quiet = False
         self.connection.settimeout(5)
         size = self.headers.get("Content-Length", "")
-        if not re.fullmatch(r"[0-9]{1,3}", size) or not 1 <= int(size) <= 256:
+        limit = 8192 if self.path in ("/v1/community/stat-write", "/v1/community/stat-read") else 256
+        if not re.fullmatch(r"[0-9]{1,4}", size) or not 1 <= int(size) <= limit:
             return self.reply(400)
         if not self.path.startswith("/v1/"):
             return self.reply(404)
@@ -200,7 +201,10 @@ class Handler(BaseHTTPRequestHandler):
         if action == "register":
             self.event = "Registration"
 
-        if not self.server.slots.acquire(blocking=False):
+        # Native sign-in starts presence, roster, squad, recent and inbox
+        # requests together. Allow short bursts to drain through the same
+        # bounded worker pool without rejecting the initial squad lookup.
+        if not self.server.slots.acquire(timeout=1 if action.startswith("community/") else 0):
             return self.reply(503)
         try:
             data = self.rfile.read(int(size))

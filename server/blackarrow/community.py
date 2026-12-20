@@ -1,8 +1,11 @@
 """Community data belongs to accounts. Presence belongs to one login."""
+import league
+import title_stats
+import struct
 import re
 import sqlite3
 
-SCHEMA = """
+SCHEMA = league.SCHEMA + title_stats.SCHEMA + """
 CREATE TABLE IF NOT EXISTS presence (
     session BLOB PRIMARY KEY, state TEXT NOT NULL, until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS friendships (
@@ -21,18 +24,22 @@ CREATE TABLE IF NOT EXISTS participation (
 CREATE INDEX IF NOT EXISTS played ON participation(player,seen);
 """
 
-ACTIONS = {"presence", "friends", "request", "accept", "remove", "message", "inbox",
+ACTIONS = league.ACTIONS | title_stats.ACTIONS | {"teams", "recent", "create-team", "mail", "roster", "request-id", "accept-id", "remove-id", "presence", "friends", "request", "accept", "remove", "message", "inbox",
            "squad", "create", "invite", "join", "leave", "players", "stats"}
 
 
 def request(db, action, owner, body, now):
     if action not in ACTIONS:
         return 404, ""
-    db.execute("BEGIN" if action in ("friends", "players", "inbox", "squad", "stats") else "BEGIN IMMEDIATE")
+    reads = {"roster", "friends", "players", "inbox", "squad", "stats", "teams", "recent", "mail",
+             "board", "stat-read", "directory", "recruiters", "members", "calendar", "event", "competitions"}
+    db.execute("BEGIN" if action in reads else "BEGIN IMMEDIATE")
     row = db.execute("SELECT account FROM sessions WHERE digest=? AND expires>?", (owner, now)).fetchone()
     if not row:
         return 401, "Sign in again."
     me = row[0]
+    if action in title_stats.ACTIONS:
+        return title_stats.request(db, action, me, body, now)
     try:
         text = body.decode("ascii")
     except UnicodeError:
@@ -42,9 +49,9 @@ def request(db, action, owner, body, now):
             return 400, ""
         db.execute("INSERT OR REPLACE INTO presence VALUES(?,?,?)", (owner, text, now + 75))
         return 200, ""
-    if action == "friends":
+    if action in ("friends", "roster"):
         rows = db.execute("""
-            SELECT a.tag,f.sender,f.accepted,
+            SELECT a.id,a.tag,f.sender,f.accepted,
                 (SELECT MAX(CASE p.state WHEN 'playing' THEN 2 WHEN 'online' THEN 1 ELSE 0 END)
                  FROM sessions s JOIN presence p ON p.session=s.digest
                  WHERE s.account=a.id AND s.expires>? AND p.until>?)
@@ -52,20 +59,32 @@ def request(db, action, owner, body, now):
             WHERE ? IN (f.first,f.second) ORDER BY f.accepted,a.tag LIMIT 100
         """, (now, now, me, me))
         lines = []
-        for tag, sender, accepted, status in rows:
+        if action == "roster":
+            # XUID, ASCII gamertag, presence or invitation state.
+            return 200, b"".join(struct.pack("<Q16sI", uid, tag.encode("ascii"),
+                (0, 1, 3)[status or 0] if accepted else (0x40000000 if sender == me else 0x80000000))
+                for uid, tag, sender, accepted, status in rows)
+        for _, tag, sender, accepted, status in rows:
             state = ("Offline", "Online", "Playing")[status or 0] if accepted else (
                 "Request sent" if sender == me else "Wants to be friends")
             lines.append(f"{tag}   {state}")
         return 200, "\n".join(lines) or "No friends or pending requests."
+    if action == "mail":
+        rows = db.execute("""SELECT sender,tag,m.id,sent,body FROM messages m
+            JOIN accounts ON sender=accounts.id WHERE recipient=? ORDER BY m.id DESC LIMIT 25""", (me,))
+        return 200, b"".join(struct.pack("<Q16sII161s", uid, tag.encode(), mid, sent, msg.encode())
+                              for uid, tag, mid, sent, msg in rows)
     if action == "inbox":
         rows = db.execute("""SELECT tag,datetime(sent,'unixepoch'),body FROM messages
             JOIN accounts ON sender=accounts.id WHERE recipient=? ORDER BY messages.id DESC LIMIT 25""", (me,))
         return 200, "\n\n".join(f"{tag}   {date} UTC\n{msg}" for tag, date, msg in rows) or "Inbox empty."
-    if action == "players":
-        rows = db.execute("""SELECT a.tag FROM participation x JOIN participation y ON x.match=y.match
+    if action in ("recent", "players"):
+        rows = db.execute("""SELECT a.id,a.tag FROM participation x JOIN participation y ON x.match=y.match
             JOIN accounts a ON a.id=y.player WHERE x.player=? AND y.player!=?
             GROUP BY y.player ORDER BY MAX(y.seen) DESC LIMIT 30""", (me, me))
-        return 200, "\n".join(r[0] for r in rows) or "No recent players."
+        if action == "recent":
+            return 200, b"".join(struct.pack("<Q16s", uid, tag.encode()) for uid, tag in rows)
+        return 200, "\n".join(r[1] for r in rows) or "No recent players."
     if action == "stats":
         rows = db.execute("""SELECT tag,COUNT(*),SUM(hosted) FROM participation
             JOIN accounts ON player=accounts.id GROUP BY player ORDER BY COUNT(*) DESC,tag LIMIT 50""")
@@ -77,6 +96,14 @@ def request(db, action, owner, body, now):
 
     squad = db.execute("""SELECT id,name,captain FROM squads JOIN members ON squad=id
                           WHERE player=?""", (me,)).fetchone()
+    if action in league.ACTIONS:
+        return league.request(db, action, me, squad, text, now)
+    if action == "teams":
+        if not squad:
+            return 200, b""
+        size = db.execute("SELECT COUNT(*) FROM members WHERE squad=?", (squad[0],)).fetchone()[0]
+        return 200, struct.pack("<Q24sII", 0xFE00000000000000 | squad[0], squad[1].encode(),
+                                1 if me == squad[2] else 0, size)
     if action == "squad":
         if squad:
             rows = db.execute("SELECT player,tag FROM members JOIN accounts ON player=id WHERE squad=? ORDER BY tag",
@@ -85,14 +112,17 @@ def request(db, action, owner, body, now):
                                                      for uid, tag in rows)
         rows = db.execute("SELECT name FROM invitations JOIN squads ON squad=id WHERE player=? LIMIT 50", (me,))
         return 200, "Invitations\n" + ("\n".join(r[0] for r in rows) or "None")
-    if action in ("create", "join"):
+    if action in ("create", "create-team", "join"):
         if squad:
             return 409, "Leave your current squad first."
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{2,23}", text) or text.endswith(" "):
             return 400, "Enter a squad name of 3-24 characters."
-        if action == "create":
+        if action in ("create", "create-team"):
             try:
-                group = db.execute("INSERT INTO squads(name,captain) VALUES(?,?)", (text, me)).lastrowid
+                group = db.execute("""INSERT INTO squads(id,name,captain)
+                    SELECT COALESCE(MAX(id),0)+1,?,? FROM (
+                        SELECT id FROM squads UNION ALL SELECT home FROM challenges UNION ALL SELECT away FROM challenges
+                    )""", (text, me)).lastrowid
             except sqlite3.IntegrityError:
                 return 409, "Squad name already taken."
         else:
@@ -105,6 +135,8 @@ def request(db, action, owner, body, now):
                 return 409, "Squad full."
         db.execute("INSERT INTO members VALUES(?,?)", (me, group))
         db.execute("DELETE FROM invitations WHERE player=?", (me,))
+        if action == "create-team":
+            return 200, struct.pack("<Q24sII", 0xFE00000000000000 | group, text.encode(), 1, 1)
         return 200, "Joined " + text
     if action == "leave":
         if not squad:
@@ -116,11 +148,20 @@ def request(db, action, owner, body, now):
                 db.execute("UPDATE squads SET captain=? WHERE id=?", (other, squad[0]))
             else:
                 db.execute("DELETE FROM invitations WHERE squad=?", (squad[0],))
+                db.execute("DELETE FROM recruiting WHERE squad=?", (squad[0],))
+                db.execute("""UPDATE challenges SET state='cancelled' WHERE ? IN (home,away)
+                              AND state NOT IN ('final','cancelled')""", (squad[0],))
                 db.execute("DELETE FROM squads WHERE id=?", (squad[0],))
         return 200, "Left squad."
 
     tag, _, message = text.partition("\n")
-    target = db.execute("SELECT id FROM accounts WHERE tag=?", (tag,)).fetchone()
+    if action.endswith("-id"):
+        if not re.fullmatch("[0-9]{1,19}", text) or int(text) >= 2**63:
+            return 400, ""
+        action = action[:-3]
+        target = db.execute("SELECT id FROM accounts WHERE id=?", (int(text),)).fetchone()
+    else:
+        target = db.execute("SELECT id FROM accounts WHERE tag=?", (tag,)).fetchone()
     if not target or target[0] == me:
         return 404, "Enter another player's gamertag."
     other = target[0]

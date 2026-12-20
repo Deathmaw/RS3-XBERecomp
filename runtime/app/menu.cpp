@@ -22,7 +22,6 @@
 #include <imgui.h>
 
 #include "app/app.h"
-#include "app/community.h"
 #include "audio/audio.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -684,7 +683,7 @@ void Apply() {
     if (display) ApplyDisplay();
 }
 
-std::atomic<CommunityPage> g_requested{CommunityPage::Account};
+enum class CommunityPage { Account, Friends, Inbox, Squad, Players, Stats };
 struct CommunityPanel {
     uint64_t generation = 0;
     CommunityPage page = CommunityPage::Account;
@@ -931,20 +930,7 @@ void ToggleMenu() {
     g_open = true;
 }
 
-void OpenCommunity(CommunityPage page) { g_requested = page; }
-
 void DrawMenu(double fps) {
-    auto requested = g_requested.exchange(CommunityPage::Account);
-    if (requested != CommunityPage::Account && !g_open.load()) {
-        auto state = live::Current();
-        if (state.phase == live::Phase::SignedIn) {
-            ToggleMenu();
-            g_tab = 3;
-            g_panel.generation = state.generation;
-            g_panel.Select(requested);
-            LOGR("Live community page %d", int(requested));
-        }
-    }
     ImGuiIO& io = ImGui::GetIO();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     // the font was made for the monitor's height: a smaller window shrinks it
