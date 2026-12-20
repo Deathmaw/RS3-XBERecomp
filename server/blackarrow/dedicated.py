@@ -1,6 +1,7 @@
 """Record a local Black Arrow dedicated reboot, then launch it without menu input."""
 
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -38,25 +39,66 @@ def record(launch, saved):
     print(f"Saved the local restart for {tag} in {saved}")
 
 
-def start(exe, instance, launch, saved):
-    page = saved.read_bytes()
+def spawn(exe, instance, launch, page, supervised):
     tag = account(page)
     # Never replace a pending quick reboot. The title consumes this file once.
     with launch.open("xb") as out:
         out.write(page)
+    env = dict(os.environ, RS3_DEDICATED_WATCH="1") if supervised else None
     try:
         process = subprocess.Popen([str(exe), "--instance", str(instance), "--relaunched"],
-                                   cwd=exe.parent)
+                                   cwd=exe.parent, env=env)
     except OSError:
         if launch.exists() and launch.read_bytes() == page:
             launch.unlink()
         raise
-    print(f"Started Black Arrow for {tag} (PID {process.pid}). Check Create game in the Live log.")
+    print(f"Started Black Arrow for {tag} (PID {process.pid}). Check Create game in the Live log.", flush=True)
+    return process
+
+
+def start(exe, instance, launch, saved):
+    return spawn(exe, instance, launch, saved.read_bytes(), False)
+
+
+def supervise(exe, instance, launch, saved):
+    page = saved.read_bytes()
+    failures = []
+    while True:
+        process = spawn(exe, instance, launch, page, True)
+        code = process.wait()
+        if not code:
+            print("Host closed normally. Recovery stopped.", flush=True)
+            return
+        # An early crash can leave our own unconsumed launch page. Never
+        # discard a different reboot request, including a return to menus.
+        if launch.exists() and launch.read_bytes() == page:
+            launch.unlink()
+        now = time.monotonic()
+        failures = [t for t in failures if now - t < 600]
+        print(f"{time.ctime()}  Host PID {process.pid} exited with 0x{code & 0xffffffff:08X}.", flush=True)
+        if len(failures) >= 3:
+            raise OSError("Recovery stopped after four crashes in ten minutes. Check logs and CrashDumps.")
+        delay = 5 * 2 ** len(failures)
+        failures.append(now)
+        print(f"Restarting in {delay} seconds. Ctrl+C cancels recovery.", flush=True)
+        time.sleep(delay)
+
+
+def watch(exe, instance, launch, saved):
+    import msvcrt
+    # Windows releases the byte-range lock if this supervisor itself exits.
+    with saved.with_suffix(".lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as error:
+            raise OSError("Another supervisor is already watching this host.") from error
+        supervise(exe, instance, launch, saved)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("record", "start"))
+    parser.add_argument("action", choices=("record", "start", "watch"))
     parser.add_argument("game", type=Path, help="Folder containing BlackArrow.exe")
     parser.add_argument("--instance", type=int, default=1)
     args = parser.parse_args()
@@ -68,8 +110,12 @@ def main():
     try:
         if args.action == "record":
             record(launch, saved)
+        elif args.action == "watch":
+            watch(exe, args.instance, launch, saved)
         else:
             start(exe, args.instance, launch, saved)
+    except KeyboardInterrupt:
+        print("Recovery cancelled.")
     except (ValueError, OSError) as error:
         parser.error(str(error))
 

@@ -202,6 +202,13 @@ def match_request(db, action, data, now):
     if len(label) > 32 or not label.isprintable() or not values[-1].endswith(b"\0\0"):
         return 400, ""
     if action == "create":
+        # A restarted dedicated host signs in with a fresh session. Retire
+        # its previous dedicated listing before publishing the replacement.
+        if values[6] == 1:
+            db.execute("""DELETE FROM matches WHERE substr(info,25,4)=?
+                          AND owner IN (SELECT digest FROM sessions WHERE account=(
+                              SELECT account FROM sessions WHERE digest=?))""",
+                       (struct.pack("<I", 1), owner))
         sid = b"\x80" + secrets.token_bytes(7)
     db.execute("INSERT INTO matches VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET "
                "id=excluded.id,info=excluded.info,expires=excluded.expires", (sid, owner, body, now + LEASE))

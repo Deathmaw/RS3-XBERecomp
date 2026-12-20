@@ -49,6 +49,9 @@ constexpr UINT kApplyDisplay = WM_APP + 1, kOpenWindow = WM_APP + 2;
 bool g_mode_changed = false;
 bool g_apply_posted = false;  // a display apply is waiting in the queue or running
 
+// A supervised dedicated process must terminate after writing diagnostics.
+bool supervised = false;
+
 // crash dump in CrashDumps beside the exe
 LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
     // the dump holds no guest memory: the guest registers and return addresses go to the log
@@ -83,7 +86,7 @@ LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
     logx::Flush();
     // once: the report zip for a GitHub issue, the player's choice (core/report.cpp)
     static std::atomic<bool> asked{false};
-    if (!asked.exchange(true)) {
+    if (!supervised && !asked.exchange(true)) {
         if (g_hwnd) ShowWindow(g_hwnd, SW_MINIMIZE);  // a borderless window on top would hide the box
         std::wstring text = std::wstring(kGame.short_title) +
                             L" crashed.\n\nMake a bug report? A zip with the logs and the crash dump goes on your Desktop "
@@ -310,6 +313,11 @@ void Pace() {
 }  // namespace app
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    if (GetEnvironmentVariableW(L"RS3_DEDICATED_WATCH", nullptr, 0)) {
+        app::supervised = true;
+        SetEnvironmentVariableW(L"RS3_DEDICATED_WATCH", nullptr); // don't supervise a reboot to the menus
+        SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+    }
     SetUnhandledExceptionFilter(app::WriteCrashDump);
     std::signal(SIGABRT, [](int) { app::WriteCrashDump(nullptr); });
     timeBeginPeriod(1);
@@ -386,8 +394,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (app::Instance())
         SetWindowTextW(app::g_hwnd, (std::wstring(app::kGame.title) + L" [" + std::to_wstring(app::Instance()) + L"]").c_str());
     if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / hdd).string())) {
-        MessageBoxW(app::g_hwnd, L"The game failed to start, see the log in the logs folder.", app::kGame.short_title,
-                    MB_ICONERROR);
+        if (!app::supervised)
+            MessageBoxW(app::g_hwnd, L"The game failed to start, see the log in the logs folder.",
+                        app::kGame.short_title, MB_ICONERROR);
         return 1;
     }
     report::Start();  // freeze watchdog and the status line each minute

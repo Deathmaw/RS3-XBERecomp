@@ -54,7 +54,7 @@ A signed-in Subway Station Terrorist Hunt win submitted a score of 58,317 to bot
 
 **Dedicated hosting** uses the game itself. Start the Python service, sign in with a saved account and open **Create Match**. Choose an adversarial mode such as Survival, set **Server Type** to **Dedicated**, select the maps and accept. The game restarts and publishes a lobby automatically. Use other accounts to join through **Quick Match**. The host has server controls and takes no player slot. Press **B** and confirm to shut down. Allow the old listing to expire if it remains visible after shutdown.
 
-Two local players joined a dedicated Survival round. The host submitted uptime after five minutes and another client saw it on the Dedicated leaderboard. A cold launch from a saved restart also published a Survival lobby and accepted a Quick Match player.
+A controlled exception and a forced exit both resulted in fresh Sharpshooter lobbies. After rejoining, two local clients completed a five-minute Plaza match. A test control repositioned the players. The game handled firing, damage, respawn and scoring. Both clients reported the same winner. Lifetime, weekly and monthly rankings showed the winner first (one kill, zero deaths, 1016 rating) and the other player second (zero kills, one death, 984 rating). The winner received one round win. The dedicated account received uptime only. The records survived a service restart.
 
 #### Start a dedicated host without menu input
 
@@ -70,10 +70,16 @@ Use a separate game folder, a saved account and the same Windows user for setup 
 3. With that copy of Black Arrow closed, run the following to start the host. The command can run at Windows sign-in in a logged-in desktop session.
 
    ```powershell
-   py -3 server/blackarrow/dedicated.py start build/BlackArrow-Live-Accounts/BlackArrow
+   py -3 server/blackarrow/dedicated.py watch build/BlackArrow-Live-Accounts/BlackArrow
    ```
 
-Use the same `--instance 2` suffix on both commands if the game was launched with that switch. The launcher starts the graphical game once. It does not install a service, start the backend, monitor uptime or recover from crashes. Confirm publication in the Live log. Guest hosting across restarts remains unverified.
+Use the same `--instance 2` suffix on both commands if the game was launched with that switch. Use one dedicated host per gamertag. A new dedicated listing replaces the previous dedicated listing for that account. Guest hosting across restarts remains unverified.
+
+**Automatic recovery** is enabled by `watch` and by **5 - Start dedicated host.bat** in the local test build. Leave the supervisor terminal open. To start once without recovery use `start` instead of `watch`.
+
+- A nonzero exit restarts Black Arrow from the saved configuration after 5, 10 or 20 seconds. Four failures in a rolling ten-minute window stop recovery. Inspect the terminal, game logs and CrashDumps before restarting. The supervised process skips the interactive crash-report prompt.
+- Shut down with **B** and confirm in the server controls. A normal exit stops recovery. Ctrl+C in the supervisor cancels monitoring or a pending retry.
+- After a crash the host creates a fresh lobby. Rejoin via Quick Match. The interrupted match is lost. This only monitors process exits. It cannot detect a frozen game, repair sign-in failures or restart the Python service. A logged-in Windows desktop is still required.
 
 Two local clients verified Team Survival by elimination and Total Conquest and Retrieval by sudden-death tiebreaks. In separate objective tests on Plaza, Green won each game 1-0 with zero kills. The tests used temporary positioning controls and the game's normal interactions. Larger teams still need testing.
 

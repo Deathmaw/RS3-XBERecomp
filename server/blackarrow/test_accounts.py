@@ -153,6 +153,25 @@ class AccountTests(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
+    def test_dedicated_replacement(self):
+        request = self.db.request
+        def login():
+            return request("login", self.data)[1].split()[1].encode()
+
+        original = request("register", self.data)[1].split()[1].encode()
+        other = request("register", b"Visitor\nthrowaway-password")[1].split()[1].encode()
+        host = accounts.LISTING.pack(0, 4, 0, 0, 0, 8, 1, *([0] * 15), b"")
+        listen = accounts.LISTING.pack(1, 3, 0, 0, 0, 8, 0, *([0] * 15), b"")
+        old = request("matches/create", original + host)[1]
+        unrelated = request("matches/create", other + host)[1]
+        local = request("matches/create", login() + listen)[1]
+        new = request("matches/create", login() + host)[1]
+        self.assertNotEqual(old, new)
+        with closing(sqlite3.connect(self.path)) as db:
+            ids = {row[0] for row in db.execute("SELECT id FROM matches")}
+        self.assertEqual(ids, {new, local, unrelated})
+        self.assertEqual(request("matches/heartbeat", original + old)[0], 404)
+
     def test_match_directory(self):
         request = self.db.request
         host = request("register", self.data)[1].split()[1].encode()
