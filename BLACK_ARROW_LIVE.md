@@ -19,7 +19,9 @@ Open **Xbox Live > Statistics** to browse overall co-op, Mission, Terrorist Hunt
 
 Restart the updated Python service once with the existing database. It adds a separate Rainbow Six 3 statistics table automatically. Black Arrow scores stay intact. Earlier rounds without uploaded statistics cannot be recovered. Both titles use the same server address.
 
-Two local clients verified Sharpshooter uploads, leaderboard details and friend requests. In three Survival rounds a test helper positioned the players, and the game handled firing, damage and scoring. The winner recorded two kills, one death and two round wins. The other player recorded one kill, two deaths and one round win. Both the Survival and overall adversarial boards ranked the winner first. Downloads and unattended dedicated hosting for the original game remain untested. The Black Arrow feature notes below apply to Black Arrow unless stated otherwise.
+Two local clients verified Sharpshooter uploads, leaderboard details and friend requests. In three Survival rounds a test helper positioned the players, and the game handled firing, damage and scoring. The winner recorded two kills, one death and two round wins. The other player recorded one kill, two deaths and one round win. Both the Survival and overall adversarial boards ranked the winner first.
+
+Two local clients in player-hosted games also verified Team Survival and Sharpshooter on the same accounts. Green won round one and Red won rounds two and three. Each team victory credited only the winning player. The five-minute Sharpshooter round ended 4–1 after respawns. Periodic uploads preserved Team Survival counters and the winner received one additional round win at the time limit. The in-game mode screens show separate kill and death counts with a shared adversarial rank. These tests used one player per team. Dedicated hosting remains unverified after a crash during startup. The Black Arrow feature notes below apply to Black Arrow unless stated otherwise.
 
 This is an independent development service. Use a new password unique to this service. Never enter Microsoft or Xbox credentials.
 

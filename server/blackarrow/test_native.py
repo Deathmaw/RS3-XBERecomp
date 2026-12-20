@@ -284,6 +284,59 @@ class NativeTests(unittest.TestCase):
             self.assertIn(record, self.call(player, "rs3/stats"))
             self.assertIn("Rounds won 0", self.call(player, "record"))
 
+    def test_rs3_team_then_sharpshooter(self):
+        red, green = self.Alpha, self.Bravo
+
+        def host(mode):
+            info = accounts.LISTING.pack(1, 1, 0, 0, 0, mode, *([0] * 16), b"")
+            sid = self.db.request("matches/rs3/create", green[1] + info)[1]
+            with closing(sqlite3.connect(self.db.path)) as db, db:
+                for uid, _ in (red, green):
+                    db.execute("INSERT INTO participation VALUES(?,?,?,?,?)", (sid, uid, int(uid == green[0]), mode, 1))
+            return sid
+
+        def snapshot(player, key, kills, deaths, total_kills, total_deaths, rating):
+            fields = (encode(key, (1, kills)) + encode(key + 1, (1, deaths)) +
+                      encode(7000, (1, total_kills)) + encode(7001, (1, total_deaths)) +
+                      encode(8000, (3, rating)))
+            self.call(player, "rs3/stat-write", b"".join(
+                HEADER.pack(player[0], view, 5) + fields for view in (4, 6, 5)))
+
+        team = host(7)
+        for number, winner in enumerate((green, red, red), 1):
+            report = team + struct.pack("<I", number)
+            self.call(winner, "rs3/team-win", report)
+            self.call(winner, "rs3/team-win", report)
+            self.call(winner, "rs3/round-wins", report, 403)
+        snapshot(red, 6000, 2, 1, 2, 1, 1017.334)
+        snapshot(green, 6000, 1, 2, 1, 2, 982.666)
+        self.assertIn("Rank 1", self.call(red, "rs3/record"))
+        self.db.request("matches/rs3/delete", green[1] + team)
+
+        sharp = host(8)
+        snapshot(green, 5000, 2, 1, 3, 3, 998.993)
+        snapshot(red, 5000, 1, 2, 3, 3, 1001.007)
+        for _ in range(2):  # periodic updates are cumulative
+            snapshot(green, 5000, 4, 1, 5, 3, 1029.7)
+            snapshot(red, 5000, 1, 4, 3, 5, 970.3)
+        self.assertIn("Rounds won 1", self.call(green, "rs3/record"))
+        report = sharp + struct.pack("<I", 1)
+        self.call(green, "rs3/team-win", report, 403)
+        self.call(green, "rs3/round-wins", report)
+        for player in (red, green):
+            self.assertIn("Rounds won 2", self.call(player, "rs3/record"))
+            self.assertIn("Rounds won 0", self.call(player, "record"))
+        for view in (4, 5, 6):
+            keys = (6000, 6001, 5000, 5001, 7000, 7001, 65535)
+            query = BOARD.pack(0, 1, 2, view, len(keys)) + struct.pack("<7H", *keys)
+            board = self.call(red, "rs3/board", query)
+            expected = struct.pack("<I", 2)
+            for player, tag, values in ((green, b"Bravo", (1, 2, 4, 1, 5, 3, 1)),
+                                        (red, b"Alpha", (2, 1, 1, 4, 3, 5, 2))):
+                expected += struct.pack("<Q16s", player[0], tag)
+                expected += b"".join(encode(k, (1, v)) for k, v in zip(keys, values))
+            self.assertEqual(board, expected)
+
     def test_team_round_credit(self):
         a, b = self.Alpha, self.Bravo
         info = accounts.LISTING.pack(1, 1, 0, 0, *([0] * 18), b"")
