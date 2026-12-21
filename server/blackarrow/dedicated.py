@@ -1,4 +1,4 @@
-"""Record a local Black Arrow dedicated reboot, then launch it without menu input."""
+"""Record a local Rainbow Six 3 or Black Arrow dedicated reboot, then launch it without menu input."""
 
 import argparse
 import http.client
@@ -13,22 +13,26 @@ import sys
 import time
 
 
-def account(page):
-    # Black Arrow title ID, dedicated launch flags and our XOnline logon marker.
-    if (len(page) != 4096 or page[:8] != bytes.fromhex("0000000037005355")
+# Title ID and XOnline logon snapshot size from each dedicated reboot.
+TITLES = {"BlackArrow": (0x55530037, 0x204), "RainbowSix3": (0x55530013, 0x1F4)}
+
+
+def account(page, title="BlackArrow"):
+    game, size = TITLES[title]
+    if (len(page) != 4096 or page[:8] != struct.pack("<II", 0, game)
             or page[8:35] != b"\\Device\\CdRom0;default.xbe\0"
-            or page[1024:1033] != bytes.fromhex("01000000014c010402")):
-        raise ValueError("Expected a Black Arrow Live dedicated restart.")
+            or page[1024:1033] != struct.pack("<IBHH", 1, 1, 0x14C, size)):
+        raise ValueError(f"Expected a {title} Live dedicated restart.")
     name = page[1045:1061].split(b"\0", 1)[0]
     if not re.fullmatch(rb"[A-Za-z][A-Za-z0-9_]{2,14}", name):
         raise ValueError("No saved host gamertag found.")
     return name.decode("ascii")
 
 
-def record(launch, saved):
+def record(launch, saved, title="BlackArrow"):
     if launch.exists():
         raise FileExistsError("A restart is already pending. Wait for it to finish.")
-    print("Waiting for Create Match > Dedicated in Black Arrow. Ctrl+C cancels.", flush=True)
+    print(f"Waiting for Create Match > Dedicated in {title}. Ctrl+C cancels.", flush=True)
     while True:
         try:
             page = launch.read_bytes()
@@ -37,7 +41,7 @@ def record(launch, saved):
         if len(page) >= 4096:
             break
         time.sleep(0.05)
-    tag = account(page)
+    tag = account(page, title)
     temp = saved.with_suffix(".tmp")
     temp.write_bytes(page)
     temp.replace(saved)
@@ -45,7 +49,7 @@ def record(launch, saved):
 
 
 def spawn(exe, instance, launch, page, supervised):
-    tag = account(page)
+    tag = account(page, exe.stem)
     # Never replace a pending quick reboot. The title consumes this file once.
     with launch.open("xb") as out:
         out.write(page)
@@ -57,7 +61,7 @@ def spawn(exe, instance, launch, page, supervised):
         if launch.exists() and launch.read_bytes() == page:
             launch.unlink()
         raise
-    print(f"Started Black Arrow for {tag} (PID {process.pid}). Check Create game in the Live log.", flush=True)
+    print(f"Started {exe.stem} for {tag} (PID {process.pid}). Check Create game in the Live log.", flush=True)
     return process
 
 
@@ -161,7 +165,7 @@ def monitor(process, server, run):
 
 def supervise(exe, instance, launch, saved):
     page = saved.read_bytes()
-    server = origin(exe, account(page))
+    server = origin(exe, account(page, exe.stem))
     failures = []
     while True:
         run = wait_ready(server)
@@ -236,17 +240,19 @@ def watch(exe, instance, launch, saved):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("record", "start", "watch"))
-    parser.add_argument("game", type=Path, help="Folder containing BlackArrow.exe")
-    parser.add_argument("--instance", type=int, default=1)
+    parser.add_argument("game", type=Path, help="Folder containing RainbowSix3.exe or BlackArrow.exe")
+    parser.add_argument("--instance", type=int, default=0, help="Loopback test instance (1-8). Default uses the network adapter.")
     args = parser.parse_args()
-    exe = args.game.resolve() / "BlackArrow.exe"
-    if not exe.is_file() or args.instance < 1:
-        parser.error("Supply a Black Arrow game folder and a positive instance number.")
-    hdd = exe.parent / ("hdd" if args.instance == 1 else f"hdd{args.instance}")
+    games = [args.game.resolve() / (title + ".exe") for title in TITLES]
+    found = [path for path in games if path.is_file()]
+    if len(found) != 1 or not 0 <= args.instance <= 8:
+        parser.error("Supply one game folder and an instance number from 0 to 8.")
+    exe = found[0]
+    hdd = exe.parent / ("hdd" if args.instance <= 1 else f"hdd{args.instance}")
     launch, saved = hdd / "launch.bin", hdd / "dedicated.bin"
     try:
         if args.action == "record":
-            record(launch, saved)
+            record(launch, saved, exe.stem)
         elif args.action == "watch":
             watch(exe, args.instance, launch, saved)
         else:

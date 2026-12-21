@@ -40,6 +40,25 @@ class DedicatedTests(unittest.TestCase):
                 "dedicated.monitor", side_effect=lambda proc, *_: (proc.wait(), False)):
             dedicated.supervise(self.exe, 2, self.launch, self.saved)
 
+    def test_rs3_host_restart(self):
+        exe = self.exe.with_name("RainbowSix3.exe")
+        page = bytearray(self.page)
+        page[4] = 0x13
+        page[1031:1033] = bytes.fromhex("f401")
+        self.saved.write_bytes(page)
+        with self.assertRaises(ValueError):
+            dedicated.start(self.exe, 1, self.launch, self.saved)
+        with self.assertRaises(ValueError):
+            dedicated.account(self.page, exe.stem)
+        with patch("dedicated.wait_ready", return_value=b"ready"), patch(
+                "dedicated.monitor", side_effect=[(1, True), (0, False)]) as monitor, patch(
+                "dedicated.subprocess.Popen") as run:
+            dedicated.supervise(exe, 0, self.launch, self.saved)
+            self.assertEqual(monitor.call_count, 2)
+            self.assertEqual(run.call_args.args[0], [str(exe), "--instance", "0", "--relaunched"])
+            self.assertEqual(run.call_args.kwargs["env"]["RS3_DEDICATED_WATCH"], "1")
+        self.assertEqual(self.launch.read_bytes(), page)
+
     def test_loop_and_listing(self):
         p = dedicated.Progress(0)
         self.assertIsNone(p.check((0, 0), 119))

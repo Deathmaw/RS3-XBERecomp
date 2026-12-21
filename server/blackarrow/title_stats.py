@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS team_wins (
     player INTEGER, match BLOB, round INTEGER, PRIMARY KEY(player, match, round));
 CREATE TABLE IF NOT EXISTS round_wins (
     player INTEGER, match BLOB, wins INTEGER NOT NULL, PRIMARY KEY(player, match));
+CREATE TABLE IF NOT EXISTS rs3_host_clock (
+    room BLOB, view INTEGER, started INTEGER, last REAL, PRIMARY KEY(room, view));
 CREATE TABLE IF NOT EXISTS rs3_stats (
     player INTEGER, view INTEGER, period TEXT, field INTEGER, kind INTEGER, value NUMERIC,
     PRIMARY KEY(view, period, player, field));
@@ -146,6 +148,33 @@ def adversarial_record(db, me, rs3):
             f"Kills {values.get(kills, 0)}   Deaths {values.get(kills + 1, 0)}   Rounds won {wins}")
 
 
+def host_uptime(db, room, changes, now):
+    # The title sends cumulative seconds once a minute. A recording starts
+    # from the value at recording time, so use only increases for this room.
+    totals = {}
+    for uid, view, bucket, key, _, raw in changes:
+        if key != 7500:
+            continue
+        clock = db.execute("SELECT started,last FROM rs3_host_clock WHERE room=? AND view=?",
+                           (room, view)).fetchone()
+        if not clock:
+            continue
+        started, last = clock
+        prior = db.execute("""SELECT value FROM rs3_stats WHERE player=? AND view=?
+                              AND period=? AND field=7500""", (uid, view, bucket)).fetchone()
+        if last is None:
+            # Limit any carried-over time to the age of the new listing.
+            delta = min(raw, max(0, now - started)) if prior else raw
+        else:
+            delta = max(0, raw - last)
+        totals[view] = (prior[0] if prior else 0) + delta
+        db.execute("UPDATE rs3_host_clock SET last=? WHERE room=? AND view=?",
+                   (max(raw, last or 0), room, view))
+    return [(uid, view, bucket, key, kind,
+             int(totals[view]) if key == 65534 and view in totals else totals.get(view, value))
+            for uid, view, bucket, key, kind, value in changes]
+
+
 def request(db, action, me, body, now, owner, rs3=False):
     views = range(1, 10) if rs3 else VIEWS
     solo = () if rs3 else SOLO
@@ -247,7 +276,7 @@ def request(db, action, me, body, now, owner, rs3=False):
                 return 403, ""
             online = {row[1] for row in changes} - set(solo)
             if online:
-                listing = db.execute("SELECT info FROM matches WHERE owner=? AND expires>? AND substr(id,1,1)=?",
+                listing = db.execute("SELECT info,id FROM matches WHERE owner=? AND expires>? AND substr(id,1,1)=?",
                                      (owner, now, game)).fetchone()
                 mode, dedicated = struct.unpack_from("<II", listing[0], 20) if listing else (None, None)
                 # The title reports dedicated uptime even before anyone joins.
@@ -255,6 +284,8 @@ def request(db, action, me, body, now, owner, rs3=False):
                 if online.intersection((7, 8, 9)):
                     if dedicated != 1 or not online.issubset((7, 8, 9)):
                         return 403, ""
+                    if rs3:
+                        changes = host_uptime(db, listing[1], changes, now)
                 elif mode in (3, 5) and dedicated == 0 and online.issubset((1, 2, 3)):
                     pass  # Live co-op can start with only the host.
                 elif not db.execute("""SELECT 1 FROM participation p JOIN matches m ON m.id=p.match AND substr(m.id,1,1)=?

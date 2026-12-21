@@ -1,7 +1,9 @@
 import sqlite3
 import struct
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from contextlib import closing
 
@@ -253,6 +255,23 @@ class NativeTests(unittest.TestCase):
                 self.call(a, "rs3/stat-write", HEADER.pack(a[0], view, 2) + field + encode(8000, (3, 1000)))
                 result = self.call(a, "rs3/board", BOARD.pack(0, 1, 7, view, 2) + struct.pack("<HH", key, 65535))
                 self.assertEqual(result[28:], field + encode(65535, (1, 1)))
+
+    def test_rs3_dedicated_uptime_recovery(self):
+        clock = patch("accounts.time.time", return_value=int(time.time()))
+        clock.start()
+        self.addCleanup(clock.stop)
+        a = self.Alpha
+        info = accounts.LISTING.pack(1, 3, 0, 0, 0, 7, 1, *([0] * 15), b"")
+        for raw, expected in ((120, 120), (60, 180), (240, 240)):
+            self.db.request("matches/rs3/create", a[1] + info)
+            with closing(sqlite3.connect(self.db.path)) as db, db:
+                db.execute("UPDATE rs3_host_clock SET started=started-60")
+            for counter in (raw, raw, raw - 1):
+                body = HEADER.pack(a[0], 7, 3) + encode(7500, (3, counter))
+                self.call(a, "rs3/stat-write", body + encode(8000, (3, counter)) + encode(65534, (2, counter)))
+            result = self.call(a, "rs3/board", BOARD.pack(0, 1, 7, 7, 3) + struct.pack("<3H", 7500, 8000, 65534))
+            self.assertEqual(result[28:], encode(7500, (3, expected)) + encode(8000, (3, expected)) +
+                             encode(65534, (2, expected)))
 
     def test_rs3_survival_round_credit(self):
         a, b = self.Alpha, self.Bravo

@@ -29,7 +29,13 @@ Two local clients in player-hosted games also verified Team Survival and Sharpsh
 
 ### Rainbow Six 3 dedicated hosting
 
-In Xbox Live > Create Match enable Dedicated, select a map and accept the list. Leave the account and server settings unchanged during the restart. The restarted host signs in using the saved credentials. A local Team Survival test verified lobby publication, a Quick Match client joining and dedicated uptime uploads. A full dedicated round and unattended recovery for the original game remain unverified.
+In Xbox Live > Create Match enable Dedicated, select a map and accept the list. Leave the account and server settings unchanged during the restart. The restarted host signs in using the saved credentials. Two local clients completed three Team Survival rounds on a separate dedicated process after recovery. Green won 2–1. Both clients and the backend agreed on the results. Test controls positioned the players and supplied firing input. The game handled damage and scoring. The host earned uptime only. Replaying a recorded start preserves previous uptime and counts increases from the new lobby. For automatic recovery use a registered host account and the following steps.
+
+1. Run **7 - Record Rainbow Six 3 dedicated host.bat** before accepting the dedicated map list. From a checkout use `py -3 server/blackarrow/dedicated.py record build/BlackArrow-Live-Accounts/RainbowSix3`.
+2. Accept the list. Once the recorder confirms the save, close the running host normally. Keep the private recording in the local game HDD.
+3. Use **8 - Start Rainbow Six 3 dedicated host.bat** or `py -3 server/blackarrow/dedicated.py watch build/BlackArrow-Live-Accounts/RainbowSix3`. Leave the supervisor running. Use the same saved gamertag and server. Start the Python service with `--watch` for local backend recovery.
+
+Both titles use the same recovery timers and retry limits described below. Recovery publishes a fresh lobby. Players must rejoin and an interrupted round cannot resume. Closing the game normally ends supervision. Use the default network adapter for ordinary hosting. Positive `--instance` numbers select loopback for local tests only.
 
 The Black Arrow feature notes below apply to Black Arrow unless stated otherwise.
 
@@ -42,6 +48,8 @@ This is an independent development service. Use a new password unique to this se
 3. Guest sign-in is automatic. To save your progress, sign out, turn guest mode off and choose **Create account** with a password of 10 to 128 characters. For an existing account use **Sign in**. A blank password reuses a saved login. Wait for the signed-in status.
 4. Restart Black Arrow after first enabling Live so it reloads its menu text. Press Start. If prompted, select the account. Alternatively use X on the main menu. A successful login changes X to Sign Out and opens the Xbox Live menu under Multiplayer.
 5. To sign out, use X and confirm on the main menu. **Forget password** in F10 signs out and removes the Windows credential for the applied server and tag. Disable Live and click Apply to skip sign-in on future launches.
+
+Registered sessions refresh every ten minutes and expire after thirty minutes without a successful refresh. A new login can start immediately. Guest sessions refresh every thirty seconds. Stale online presence expires after 75 seconds and unrefreshed lobbies after 90 seconds.
 
 Guest mode saves the preference as `guest` under `[xbox_live]`. Guests can host, join and browse rankings. A guest cannot use a registered or currently occupied name. Signing out releases the name. After a disconnect allow two minutes from the last refresh. Guest sessions leave no player stats, friends or squad membership on the server. Server activity logs can include the guest name. Local game saves are separate. To keep the name, sign out, turn guest mode off and register it. Earlier guest matches do not transfer.
 
@@ -63,7 +71,7 @@ The password stays in Windows Credential Manager under the current Windows user,
 
 ## Backend and game behavior
 
-The default database is `server/blackarrow/accounts.sqlite3`. Keep it across upgrades. Use `--db` and `--port` to isolate test instances. Registration reserves a case-insensitive tag and a stable 64-bit ID. SQLite stores a salted scrypt verifier and hashes of opaque sessions. Sessions expire after 30 minutes of inactivity. The client refreshes every ten minutes. Explicit sign-out requests revocation. Exiting the game can leave a session until expiry.
+The default database is `server/blackarrow/accounts.sqlite3`. Keep it across upgrades. Use `--db` and `--port` to isolate test instances. Registration reserves a case-insensitive tag and a stable 64-bit ID. SQLite stores a salted scrypt verifier and hashes of opaque sessions. Registered sessions expire 30 minutes after the last successful refresh. The client refreshes them every ten minutes. Explicit sign-out requests revocation. Exiting the game can leave a session until expiry.
 
 POST `/v1/guest` takes only the gamertag. POST `/v1/register` and `/v1/login` take the gamertag, a newline and the password. Successful responses contain the hexadecimal ID, session token and original gamertag separated by spaces. POST `/v1/refresh` and `/v1/logout` take the session token alone. Keep request and response bodies out of logs.
 

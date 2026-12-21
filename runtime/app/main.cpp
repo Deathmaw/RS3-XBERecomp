@@ -415,7 +415,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                         app::kGame.short_title, MB_ICONERROR);
         return 1;
     }
-    live::AutoSignIn();
+    // Dedicated reboots restore the title's logon task after its menus are initialized.
+    // Pre-authentication can complete that task before the lobby controls exist.
+    if (!relaunched) live::AutoSignIn();
     report::Start();  // freeze watchdog and the status line each minute
 
     MSG msg;

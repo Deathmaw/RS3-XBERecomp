@@ -214,6 +214,11 @@ def match_request(db, action, data, now):
                               SELECT account FROM sessions WHERE digest=?))""",
                        (game, struct.pack("<I", 1), owner))
         sid = game + secrets.token_bytes(7)
+        if game == b"\x81" and values[6] == 1:
+            # A saved dedicated reboot may contain old uptime counters.
+            db.execute("DELETE FROM rs3_host_clock WHERE room NOT IN (SELECT id FROM matches)")
+            db.executemany("INSERT INTO rs3_host_clock VALUES(?,?,?,NULL)",
+                           [(sid, view, now) for view in (7, 8, 9)])
     db.execute("INSERT INTO matches VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET "
                "id=excluded.id,info=excluded.info,expires=excluded.expires", (sid, owner, body, now + LEASE))
     return 200, sid
