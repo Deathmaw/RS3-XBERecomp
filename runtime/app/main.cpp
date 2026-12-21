@@ -415,6 +415,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                         app::kGame.short_title, MB_ICONERROR);
         return 1;
     }
+    live::AutoSignIn();
     report::Start();  // freeze watchdog and the status line each minute
 
     MSG msg;

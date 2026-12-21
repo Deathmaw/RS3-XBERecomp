@@ -33,6 +33,8 @@ void NativePresence(uint32_t flags);
 State Current();
 void Configure(const Config& config);
 bool Valid(const Config& config);
+void AutoSignIn();
+void ReleaseGuest();
 void SignIn(bool create, std::string password = {});
 void SignOut(bool forget = false);
 }

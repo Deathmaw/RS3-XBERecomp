@@ -13,6 +13,7 @@
 #include <cmath>
 #include <fstream>
 #include <mutex>
+#include <random>
 #include <sstream>
 
 #include <toml++/toml.hpp>
@@ -106,6 +107,25 @@ void ApplyKeys() {
     input::SetKeys(binds);
 }
 
+namespace {
+std::string GuestName() {
+    // Eight random hex digits keep the shared tag within the 15-character limit.
+    std::string tag = "Guest";
+    auto bits = std::random_device{}();
+    for (int i = 0; i < 8; ++i, bits >>= 4) tag += "0123456789ABCDEF"[bits & 15];
+    return tag;
+}
+
+bool WriteSettings(const toml::table& t) {
+    std::filesystem::path tmp = File();
+    tmp += ".tmp";
+    std::ofstream f(tmp);
+    f << t << "\n";
+    f.close();
+    return f && MoveFileExW(tmp.c_str(), File().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+} // namespace
+
 void Load() {
     Settings& s = Get();
     s.keys.clear();
@@ -113,10 +133,13 @@ void Load() {
     s.values.clear();
     for (const GameValue& v : kGame.values) s.values.push_back(v.def);
     g_defaults = s;
+    g_defaults.live_account.gamertag = GuestName();
     toml::table t;
     try {
-        t = toml::parse_file(File().string());
+        if (std::filesystem::exists(File())) t = toml::parse_file(File().string());
     } catch (...) {
+        // Leave unreadable settings untouched and avoid signing in with unrelated defaults.
+        s.live_account.enabled = false;
         ApplyKeys();
         return;
     }
@@ -181,12 +204,27 @@ void Load() {
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
     auto account = t["xbox_live"];
     s.live_direct = account["direct"].value_or(true);
-    s.live_upnp = account["upnp"].value_or(false);
+    s.live_upnp = account["upnp"].value_or(s.live_upnp);
     s.live_offline = account["appear_offline"].value_or(false);
-    s.live_account.guest = account["guest"].value_or(false);
-    s.live_account.enabled = account["enabled"].value_or(false);
+    s.live_account.enabled = account["enabled"].value_or(s.live_account.enabled);
     s.live_account.server = account["server"].value_or(s.live_account.server);
     s.live_account.gamertag = account["gamertag"].value_or(s.live_account.gamertag);
+    // Older named accounts predate the guest switch. Keep their saved login.
+    s.live_account.guest = account["guest"].value_or(s.live_account.gamertag.empty());
+    if (s.live_account.guest && s.live_account.gamertag.empty()) {
+        s.live_account.gamertag = g_defaults.live_account.gamertag;
+        // Persist only the Live identity on first boot, preserving other settings.
+        if (!account) t.insert("xbox_live", toml::table{});
+        if (auto live = t["xbox_live"].as_table()) {
+            live->insert_or_assign("gamertag", s.live_account.gamertag);
+            live->insert_or_assign("guest", true);
+            live->insert("enabled", s.live_account.enabled);
+            live->insert("server", s.live_account.server);
+            live->insert("direct", s.live_direct);
+            live->insert("upnp", s.live_upnp);
+            if (!WriteSettings(t)) LOGR("Live: could not save the generated guest name");
+        }
+    }
     s.join_ip = t["join_ip"].value_or(s.join_ip);
     s.audio_output = std::min(t["audio_output"].value_or(s.audio_output), audio::kOutputMono);
     for (size_t i = 0; i < kGame.values.size() && i < s.values.size(); i++) {
@@ -284,8 +322,6 @@ toml::table Table() {
 
 // written beside the real file and renamed over it, so a crash mid save keeps the old settings
 void Save() {
-    std::filesystem::path tmp = File();
-    tmp += ".tmp";
     toml::table t = Table();
     // settings another game sharing this file keeps (SharedDir: one settings.toml for a launcher's games), and any
     // this game does not know, are kept as they are
@@ -295,10 +331,7 @@ void Save() {
             if (!t.contains(key.str())) node.visit([&](auto&& v) { t.insert(key, v); });
     } catch (...) {
     }
-    std::ofstream f(tmp);
-    f << t << "\n";
-    f.close();
-    if (f) MoveFileExW(tmp.c_str(), File().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!WriteSettings(t)) LOGR("Could not save settings");
 }
 
 void LogSettings() {

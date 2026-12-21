@@ -26,7 +26,7 @@ struct Account {
     std::string session;
     bool offline = false;
     uint32_t flags = 0; // private until the title reports its profile preference
-    unsigned presence = 0;
+    unsigned presence = 0, guestLogouts = 0;
 };
 // Workers only touch this process-lifetime state, never guest memory.
 Account& Store() { static auto* store = new Account; return *store; }
@@ -118,9 +118,16 @@ DWORD Post(const Config& c, const wchar_t* path, std::string& body, std::string&
 
 void Logout(Config c, std::string token) {
     if (token.empty()) return;
+    if (c.guest) ++Store().guestLogouts;  // Caller holds the account lock.
     std::thread([c, token = std::move(token)]() mutable {
         std::string ignored;
         Post(c, L"/v1/logout", token, ignored);
+        if (c.guest) {
+            auto& a = Store();
+            std::lock_guard guard(a.lock);
+            --a.guestLogouts;
+            a.changed.notify_all();
+        }
     }).detach();
 }
 
@@ -271,6 +278,19 @@ void Configure(const Config& c) {
     a.flags = 0;
     a.state = State{c};
 }
+void AutoSignIn() {
+    auto c = Current().config;
+    if (c.enabled && Valid(c)) SignIn(false);
+}
+
+// Release the temporary name before the next process tries to reserve it.
+void ReleaseGuest() {
+    auto& a = Store();
+    if (Current().config.guest) SignOut();
+    std::unique_lock lock(a.lock);
+    a.changed.wait_for(lock, std::chrono::seconds(2), [&] { return !a.guestLogouts; });
+}
+
 void SignIn(bool create, std::string password) {
     auto& a = Store();
     std::lock_guard lock(a.lock);

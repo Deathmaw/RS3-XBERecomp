@@ -614,8 +614,7 @@ void DrawController() {
 char g_password[128 * 4 + 1]{};
 void ResetTab() {
     if (g_tab == 3) {
-        g_draft.live_direct = true;
-        g_draft.live_upnp = false;
+        g_draft.live_upnp = Defaults().live_upnp;
         g_draft.live_offline = false;
         g_draft.live_account = Defaults().live_account;
         SecureZeroMemory(g_password, sizeof g_password);
@@ -678,7 +677,9 @@ void Apply() {
     bool display = s.display_mode != g_draft.display_mode || s.width != g_draft.width || s.height != g_draft.height;
     s = g_draft;
     live::SetOffline(s.live_offline);
+    bool changed = live::Current().config != s.live_account;
     live::Configure(s.live_account);
+    if (changed) live::AutoSignIn();
     audio::SetOutputMode(s.audio_output);
     ApplyKeys();
     Save();
@@ -803,15 +804,15 @@ CommunityPanel g_panel;
 void DrawLive() {
     auto state = live::Current();
     if (g_panel.Draw(state)) return;
-    Toggle("Direct UDP connections", g_draft.live_direct, "Share your IP with the host or joining players. Relay fallback is automatic. Applies next match.");
     ImGui::BeginDisabled(!g_draft.live_direct);
     Toggle("UPnP when hosting", g_draft.live_upnp, "Request temporary UDP 1000 and 1010 mappings. Renew every 45 seconds while hosting. Requires direct UDP.");
     ImGui::EndDisabled();
     Toggle("Appear offline", g_draft.live_offline, "Apply to hide your presence from friends. Public games stay listed.");
     if (state.profile_offline) ImGui::TextWrapped("Appear Offline is enabled in the game profile.");
     auto& c = g_draft.live_account;
-    Toggle("Enable community Xbox Live", c.enabled, "Use the game's original sign-in screen. Restart to refresh menu labels.");
-    ImGui::TextWrapped("Both games share the server, gamertag and saved credentials.");
+    Toggle("Enable community Xbox Live", c.enabled, "Sign in automatically at launch using the configured server.");
+    ImGui::TextWrapped(g_draft.live_direct ? "Both games share this account. Direct play shares your IP with other players."
+                                         : "Both games share this account. Relay-only mode is set in settings.toml.");
     ImGui::TextWrapped("Restart the game after first enabling Live to refresh menu labels.");
     char server[193], tag[16];
     std::snprintf(server, sizeof server, "%s", c.server.c_str());

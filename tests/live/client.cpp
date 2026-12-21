@@ -10,6 +10,9 @@ const app::GameInfo app::kGame = {.title_id = 0x55530037};
 
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
+    app::Settings defaults;
+    assert(defaults.live_direct && defaults.live_upnp);
+    assert(defaults.live_account.enabled && defaults.live_account.guest);
     live::Config config{true, argv[2], "http://127.0.0.1:30742"};
     assert(live::Valid(config));
     assert(!live::Valid({true, "Guest", "http://example.com"}));
@@ -31,14 +34,26 @@ int main(int argc, char** argv) {
     }
     if (mode == "guest") {
         config.guest = true;
+        config.enabled = false;
         live::Configure(config);
-        live::SignIn(false);
+        live::AutoSignIn();
+        assert(live::Current().phase == live::Phase::Offline);
+        config.enabled = true;
+        live::Configure(config);
+        live::AutoSignIn();
+        assert(wait().phase == live::Phase::SignedIn);
+        auto id = live::Current().id;
+        live::AutoSignIn();
+        assert(live::Current().id == id);
+        live::ReleaseGuest();
+        assert(live::Current().phase == live::Phase::Offline);
+        live::AutoSignIn();
     } else if (mode == "create") {
         live::SignIn(false, "wrong password");
         assert(wait().phase == live::Phase::Failed);
         std::random_device r;
         live::SignIn(true, std::to_string(r()) + "-" + std::to_string(r()) + "-" + std::to_string(r()));
-    } else if (mode == "resume") live::SignIn(false);
+    } else if (mode == "resume") live::AutoSignIn();
     else return 2;
     auto s = wait();
     assert(s.phase == live::Phase::SignedIn && s.id);

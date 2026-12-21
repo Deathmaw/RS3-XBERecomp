@@ -97,8 +97,8 @@ struct Settings {
     bool flicker_log = false;        // 3D pieces missing for a few frames logged (gpu/d3d12.cpp flicker)
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
     uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
-    live::Config live_account;
-    bool live_direct = true, live_upnp = false;
+    live::Config live_account{.enabled = true, .guest = true};
+    bool live_direct = true, live_upnp = true;
     bool live_offline = false;
     std::string join_ip;                   // co-op: a host past the LAN the system link search also asks
     bool operator==(const Settings&) const = default;

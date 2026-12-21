@@ -2,6 +2,10 @@
 
 The two games share **F10 > Xbox Live**, one account server, and credentials saved for the selected server and gamertag. Restart the updated Python backend before using the original Rainbow Six 3. Existing Black Arrow accounts work without registration or a server change.
 
+On first launch both games default to community Live, guest play, direct UDP and UPnP when hosting. A name like `GuestA8D012F3` is generated once and saved in the shared `settings.toml`. Edit it in **F10 > Xbox Live**. Each installation needs a different gamertag for simultaneous play. When copying a configured folder to another PC, change the name or clear the guest gamertag before launch.
+
+The client automatically tries the configured server in the background at startup. The default address is `http://127.0.0.1:30741`. Set the community HTTPS address in F10 and choose Apply to connect elsewhere. Existing registered users keep their saved account settings and use Windows Credential Manager. The game's original Start and profile screens still apply. If the server is unavailable, local play remains available.
+
 ## Original Rainbow Six 3
 
 1. In the development package run **6 - Play Rainbow Six 3.bat**. For a source build, use `games/RainbowSix3/run_network.bat`. A first launch may ask you to create a local Xbox game profile. That profile is separate from your community account.
@@ -35,7 +39,7 @@ This is an independent development service. Use a new password unique to this se
 
 1. Start the service with `python -B server/blackarrow/accounts.py --watch` from the checkout. Use Python 3.11 or later with SQLite and hashlib.scrypt. Leave the console open.
 2. Start Black Arrow and open **F10 > Xbox Live**. Keep the default local server. Choose a gamertag of 3 to 15 ASCII letters, numbers or underscores beginning with a letter.
-3. To play without a password, enable **Play as guest** and choose **Sign in as guest**. To save your progress, leave guest mode off and choose **Create account** with a password of 10 to 128 characters. For an existing account use **Sign in**. A blank password reuses a saved login. Wait for the signed-in status.
+3. Guest sign-in is automatic. To save your progress, sign out, turn guest mode off and choose **Create account** with a password of 10 to 128 characters. For an existing account use **Sign in**. A blank password reuses a saved login. Wait for the signed-in status.
 4. Restart Black Arrow after first enabling Live so it reloads its menu text. Press Start. If prompted, select the account. Alternatively use X on the main menu. A successful login changes X to Sign Out and opens the Xbox Live menu under Multiplayer.
 5. To sign out, use X and confirm on the main menu. **Forget password** in F10 signs out and removes the Windows credential for the applied server and tag. Disable Live and click Apply to skip sign-in on future launches.
 
@@ -152,8 +156,8 @@ The endpoints under `/v1/matches/` take a 64-byte ASCII account session token fo
 
 Restart the updated Python service and update both game installations. In **F10 > Xbox Live**, apply the shared settings before joining or hosting. Restart an unattended host to pick up settings changes.
 
-- **Direct UDP connections** defaults on. The host and each joining player share their observed IPv4 endpoints. Turn it off to use only the relay and avoid sharing your IP with other players. A relay-only host keeps the entire room on the relay. A relay-only player can join alongside direct players.
-- **UPnP when hosting** defaults off. In either game, enable it with direct UDP in F10 > Xbox Live. Player and dedicated hosts request 120-second leases for bound UDP ports 1000 and 1010 and refresh them every 45 seconds. Leaving or closing requests immediate removal. After a crash, a router honoring the lease expires it within two minutes of the last successful refresh. Existing mappings are left alone, including static rules from older builds. Check the router for old RS3 entries if necessary. Routers that reject timed leases can still use hole punching or relay. Loopback instances skip UPnP.
+- Direct UDP defaults on. Set `direct = false` in the shared `[xbox_live]` section of `settings.toml` while the games are closed to force relay-only play. With direct UDP, the host and each joining player share their observed IPv4 endpoints. A relay-only host keeps the entire room on the relay. A relay-only player can join alongside direct players.
+- **UPnP when hosting** defaults on. You can disable it under **F10 > Xbox Live**. Relay-only connections skip UPnP. Player and dedicated hosts request 120-second leases for bound UDP ports 1000 and 1010 and refresh them every 45 seconds. Leaving or closing requests immediate removal. After a crash, a router honoring the lease expires it within two minutes of the last successful refresh. Existing mappings are left alone, including static rules from older builds. Check the router for old RS3 entries if necessary. Routers that reject timed leases can still use hole punching or relay. Loopback instances skip UPnP.
 
 The backend still needs inbound HTTPS and UDP. Sign-in, listings, participation, statistics and periodic endpoint registrations use the service. Gameplay begins on the relay. After traffic flows both ways on port 1000, the service sends signed introductions for each registered port. Both sides send authenticated probes from their game sockets for UDP hole punching. Each direction switches after a valid acknowledgement. Missing acknowledgements for 1.8 seconds return that path to the relay. Probes continue and a direct path can recover automatically. If the service stops refreshing an introduction, the direct path expires after 14 seconds. System Link stays LAN-only.
 
