@@ -805,7 +805,7 @@ void DrawLive() {
     if (g_panel.Draw(state)) return;
     Toggle("Direct UDP connections", g_draft.live_direct, "Share your IP with the host or joining players. Relay fallback is automatic. Applies next match.");
     ImGui::BeginDisabled(!g_draft.live_direct);
-    Toggle("UPnP when hosting", g_draft.live_upnp, "Ask your router to forward UDP 1000 and 1010 while hosting a Live game.");
+    Toggle("UPnP when hosting", g_draft.live_upnp, "Request temporary UDP 1000 and 1010 mappings. Renew every 45 seconds while hosting. Requires direct UDP.");
     ImGui::EndDisabled();
     Toggle("Appear offline", g_draft.live_offline, "Apply to hide your presence from friends. Public games stay listed.");
     if (state.profile_offline) ImGui::TextWrapped("Appear Offline is enabled in the game profile.");

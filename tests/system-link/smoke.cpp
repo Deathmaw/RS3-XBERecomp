@@ -88,7 +88,67 @@ void TestDirect() {
     std::puts("PASS: Live relay, authenticated direct UDP and timeout fallback");
 }
 
+// Exercise the actual COM argument layout without changing a real router.
+struct TestGateway {
+    std::wstring owner;
+    unsigned added = 0, removed = 0;
+    bool permanent = false, offline = false;
+
+    HRESULT InvokeAction(BSTR action, VARIANT args, VARIANT* out, VARIANT*) {
+        if (offline) return E_FAIL;
+        auto field = [&](LONG i) {
+            live_upnp::Value v;
+            assert(SUCCEEDED(SafeArrayGetElement(args.parray, &i, &v)));
+            assert(SUCCEEDED(VariantChangeType(&v, &v, 0, VT_BSTR)));
+            return std::wstring(v.bstrVal);
+        };
+        assert(field(0).empty() && field(1) == L"1000" && field(2) == L"UDP");
+        if (!wcscmp(action, L"AddPortMapping")) {
+            assert(field(3) == L"1000" && field(4) == L"192.168.1.5" && field(7) == L"120");
+            owner = field(6);
+            ++added;
+        } else if (!wcscmp(action, L"DeletePortMapping")) {
+            assert(owner == L"RS3-test");
+            owner.clear();
+            ++removed;
+        } else {
+            assert(!wcscmp(action, L"GetSpecificPortMappingEntry"));
+            if (owner.empty()) return UPNP_E_ACTION_SPECIFIC_BASE + 114;
+            VariantClear(out);
+            out->vt = VT_ARRAY | VT_VARIANT;
+            out->parray = SafeArrayCreateVector(VT_VARIANT, 0, 5);
+            const wchar_t* fields[] = {L"1000", L"192.168.1.5", L"1", owner.c_str(), permanent ? L"0" : L"119"};
+            for (LONG i = 0; i < 5; ++i) {
+                live_upnp::Value v;
+                v.vt = VT_BSTR;
+                v.bstrVal = SysAllocString(fields[i]);
+                assert(SUCCEEDED(SafeArrayPutElement(out->parray, &i, &v)));
+            }
+        }
+        return S_OK;
+    }
+};
+
+void TestLeases() {
+    TestGateway router;
+    live_upnp::Mapping lease{L"1000", L"192.168.1.5", L"RS3-test"};
+    assert(lease.Refresh(&router, false));
+    assert(lease.Refresh(&router, true) && router.added == 2);
+    lease.Remove(&router);
+    assert(router.removed == 1 && router.owner.empty());
+    router.permanent = true;
+    assert(!lease.Refresh(&router, false) && router.removed == 2);
+    router.owner = L"Other";
+    assert(!lease.Refresh(&router, false) && !lease.Refresh(&router, true));
+    lease.Remove(&router);
+    router.offline = true;
+    assert(!lease.Refresh(&router, false));
+    assert(router.removed == 2 && router.added == 3);
+    puts("PASS: UPnP lease renewal, cleanup, permanent refusal and foreign ownership");
+}
+
 int main() {
+    TestLeases();
     TestDirect();
     app::Get().join_ip = "203.0.113.1";
     assert(JoinAddress() == 0);

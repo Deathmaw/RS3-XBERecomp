@@ -106,6 +106,7 @@ struct Logon {
     bool active = false;
     bool connected = false;
     live::Config account;
+    uint32_t services[12]{};
     uint32_t selected_user = 0;
     uint32_t users() const { return handle + 0x20; }
     bool owns(uint32_t task) const { return active && task == handle; }
@@ -143,6 +144,7 @@ X86_FUNC(sub_00387801) {
     if (!s.config.enabled || X86_MEM32(ctx.esp) != 0x165C4D)
         return __imp__sub_00387801(ctx, base);
     uint32_t users = X86_MEM32(ctx.esp + 4), out = X86_MEM32(ctx.esp + 20);
+    auto services = X86_MEM32(ctx.esp + 8), count = X86_MEM32(ctx.esp + 12);
     ctx.esp += 24;
     ctx.eax = kLogonFailed;
     if (!users || !out || !live::Valid(s.config)) return;
@@ -162,6 +164,10 @@ X86_FUNC(sub_00387801) {
         LOGR("RS3 Live: selected account changed, reopen sign-in");
         return;
     }
+    // Preserve the service list for the dedicated executable restart.
+    if (count > 12 || (count && !stats::Buffer(services, count * 4))) return;
+    std::memset(logon.services, 0, sizeof logon.services);
+    if (count) std::memcpy(logon.services, base + services, count * 4);
     logon.account = s.config;
     logon.active = true;
     logon.connected = false;
@@ -169,6 +175,68 @@ X86_FUNC(sub_00387801) {
     live::SignIn(false);
     LOGR("RS3 Live: logon requested");
     ctx.eax = 0;
+}
+
+// XOnlineGetLogonState. Dedicated mode restarts the executable with a
+// 0x1F4-byte snapshot. The next process signs in again using its settings.
+X86_EXTERN_FUNC(__imp__sub_00387831);
+X86_FUNC(sub_00387831) {
+    if (!logon.connected) return __imp__sub_00387831(ctx, base);
+    auto out = X86_MEM32(ctx.esp + 4);
+    ctx.esp += 8;
+    ctx.eax = kLogonFailed;
+    if (!stats::Buffer(out, 0x1F4)) return;
+    X86_MEM32(out) = 0x01F4014C;
+    std::memcpy(base + out + 4, base + logon.users(), 4 * 0x70);
+    std::memcpy(base + out + 0x1C4, logon.services, sizeof logon.services);
+    ctx.eax = 0;
+}
+
+// The SDK normally unpacks the snapshot before comparing it against
+// XOnlineGetUsers. Both calls must use the same provisional ID until the
+// backend authenticates the newly launched process.
+X86_EXTERN_FUNC(__imp__sub_0038783C);
+X86_FUNC(sub_0038783C) {
+    auto state = live::Current();
+    if (!state.config.enabled || X86_MEM32(ctx.esp) != 0x165F07)
+        return __imp__sub_0038783C(ctx, base);
+    auto src = X86_MEM32(ctx.esp + 4), users = X86_MEM32(ctx.esp + 8);
+    auto services = X86_MEM32(ctx.esp + 12), count = X86_MEM32(ctx.esp + 16);
+    ctx.esp += 20;
+    ctx.eax = kLogonFailed;
+    if (!stats::Buffer(src, 0x1F4) || X86_MEM32(src) != 0x01F4014C ||
+        !stats::Buffer(users, 0x1C0) || !stats::Buffer(count, 4) ||
+        !stats::Buffer(services, 48) || !live::Valid(state.config)) return;
+    std::memset(base + users, 0, 0x1C0);
+    bool found = false;
+    for (unsigned i = 0; i < 4; ++i) {
+        auto name = base + src + 4 + i * 0x70 + 12;
+        if (std::memcmp(name, state.config.gamertag.c_str(), state.config.gamertag.size() + 1)) continue;
+        SetUser(base + users + i * 0x70, state);
+        found = true;
+        break;
+    }
+    if (!found) return;
+    unsigned n = 0;
+    while (n < 12 && X86_MEM32(src + 0x1C4 + n * 4)) ++n;
+    if (n > X86_MEM32(count)) return;
+    std::memcpy(base + services, base + src + 0x1C4, n * 4);
+    X86_MEM32(count) = n;
+    ctx.eax = 0;
+}
+
+// The dedicated engine has no viewport client. Mirror the original
+// no-controller return before the function walks Client->Viewports[0].
+X86_EXTERN_FUNC(__imp__sub_00180610);
+X86_FUNC(sub_00180610) {
+    auto engine = X86_MEM32(0x4DF704);
+    auto client = engine ? X86_MEM32(engine + 0x44) : 0;
+    auto list = client ? X86_MEM32(client + 0x30) : 0;
+    if (!list || !X86_MEM32(list)) {
+        ctx.esp += 4;
+        return;
+    }
+    __imp__sub_00180610(ctx, base);
 }
 
 // XOnlineTaskContinue. The native manager at 0x166179 waits for
