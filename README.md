@@ -13,7 +13,7 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 
 - Put your game files in the `assets` folder: a disc image (.iso) of each game, or each game's extracted data files in a folder of its own. You can add one game or both.
 - Run `RS3Launcher.exe` and pick a game. The first start of each game compiles its code for your PC, this only happens once.
-- Recomp settings can be adjusted in the Settings overlay while the game is running, opened with <kbd>F10</kbd>. Both games share them, saved in `settings.toml` beside the launcher.
+- Recomp settings can be adjusted in the game's own menu (**Options > Recomp Settings**, below Xbox Live) or in the Settings overlay, opened with <kbd>F10</kbd> at any time. Both games share them, saved in `settings.toml` beside the launcher. Key bindings are set in the overlay.
 - Found a bug? Open the Settings overlay (<kbd>F10</kbd>) and click **Bug Report**: it puts a zip with the game's logs, settings and newest crash dump on your Desktop (your Windows user name is taken out of the logs) and opens the project's GitHub issue page. Attach the zip there and say what happened. After a crash, the game offers to make the report itself.
 - **Quit Game** in the Settings overlay closes the game (click it twice to confirm).
 
@@ -81,6 +81,7 @@ Set in `settings.toml` (`custom_textures`, `dump_textures`, `texture_dump_format
 
 ### Miscellaneous
 - **Launcher** - `RS3Launcher.exe` starts either game and remembers the last one picked.
+- **In-Game Settings** - The recomp settings in the game's own Options menu: Options > Recomp Settings, a Section row picking Display, Picture, Graphics, More Graphics, Audio, General, Mouse, Movement or Controller, each value chosen from the game's own list, with a controller or the keyboard and mouse.
 
 ## Known Issues
 

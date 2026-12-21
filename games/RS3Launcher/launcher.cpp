@@ -401,7 +401,7 @@ void DrawMenu(HDC dc) {
 // asks GitHub for the latest release's tag (nothing about the player is sent: one GET of the public API); a newer one
 // shows a box in the top right corner that opens the release page in the browser (a click, U or X on a controller).
 // No internet, an error or an odd answer: nothing is shown but this version.
-constexpr const wchar_t* kVersion = L"0.9";
+constexpr const wchar_t* kVersion = L"1.0";
 constexpr const wchar_t* kRepo = L"PepperBelly01/RS3-XBERecomp";
 constexpr UINT kUpdateFound = WM_APP + 1;  // the check's answer: g_latest is set
 std::wstring g_latest;                      // the newer release's tag ("v1.3"), empty when none

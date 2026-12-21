@@ -411,9 +411,13 @@ std::u16string SignInToQuit(const std::u16string& v) {
 // GameInfo::patch_wants / patch_file (game_info.cpp): the menu files are read, never changed; the texts file is
 bool MenusWants(const char* path) { return EndsWith(path, ".mgm") || EndsWith(path, "xboxdynamic.umd"); }
 
+bool OptionsMenuFile(std::vector<uint8_t>& data);  // options_menu.cpp: the recomp settings page
+
 bool MenusFile(const char* path, std::vector<uint8_t>& data) {
+    // Options.mgm: the recomp settings page added (options_menu.cpp), before the areas are read from it
+    bool pages = EndsWith(path, "Options.mgm") && OptionsMenuFile(data);
     if (EndsWith(path, ".mgm")) ReadAreas(path, std::string(data.begin(), data.end()));
-    if (!EndsWith(path, "xboxdynamic.umd")) return false;
+    if (!EndsWith(path, "xboxdynamic.umd")) return pages;
     int n = 0;
     ReplaceValue(data, "L_PressStart", StartToEnter, n);
     if (!blackarrow::LiveEnabled()) ReplaceValue(data, "MainOffline_X", SignInToQuit, n);
@@ -682,6 +686,9 @@ void MainMenuQuitPad(int port, input::Pad& p) {
 
 void SetNameWheel(bool up);  // name_entry.cpp
 
+// the left click that opened the page now shown, still held (MenusUpdate)
+bool g_click_from_last_page = false;
+
 // mouse.cpp: each update of the player's viewport; menu is whether a game menu has the input
 void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     static int last_x = -1, last_y = -1;
@@ -754,6 +761,7 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
         last_page = page;
         last_over = last_row_list = 0;
         last_row = -1;
+        g_click_from_last_page = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     }
     float px, py;
     int wx, wy;
@@ -785,7 +793,11 @@ void MenusUpdate(X86Context& ctx, uint8_t* base, bool menu, uint32_t) {
     for (const Row& r : rows)
         if (!over && on && px >= r.rect.x0 && px < r.rect.x1 && py >= r.rect.y0 && py < r.rect.y1) row = &r;
     // a click presses A on an item or a row, or anywhere on a page with no items known (a message)
-    input::SetMenuClick(over != 0 || row || (items.empty() && rows.empty()));
+    // FIX (2026-12-17, Rainbow Six 3's, menus.cpp there; user: the Input Options' sensitivity popup flickered shut
+    // when clicked in its middle): the click that opened a page is still held as that page comes up, and it pressed A
+    // on the new page's item under the cursor (P_OptionPopup's list, in the middle). It counts once released
+    if (g_click_from_last_page && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) g_click_from_last_page = false;
+    input::SetMenuClick(!g_click_from_last_page && (over != 0 || row || (items.empty() && rows.empty())));
     if (over != last_over && over) LOGR("menus: over %s (%zu items)", Name(base, over, 4), items.size());
     last_over = over;
     // A row is chosen as the cursor comes onto it from elsewhere, not as it moves within it: choosing one scrolls the
